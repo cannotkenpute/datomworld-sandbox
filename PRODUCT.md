@@ -8,24 +8,28 @@ web
 
 ## Users
 
-People who want to run Python in a browser without installing anything — students, prototypers,
-and anyone evaluating what a sandboxed online Python environment feels like. One person per
-browser tab, plus shared-reader links for collaborators who open the same session through a
-capability token.
+People who want to write and run a program in a browser without installing anything — students,
+prototypers, and anyone evaluating what a Datom.World IDE feels like. They may be writing Python
+today and another language tomorrow; the IDE is the same either way. One person per browser tab,
+plus shared-reader links for collaborators who open the same session through a capability token.
 
 ## Product Purpose
 
-A Replit-like web IDE for a Python subset: create a sandbox, edit files, press Run, see stdout and
-results, keep definitions across evaluations, snapshot and restore, share a session with scoped
-capability links, and watch the sandbox lease. Success means a first-time user types a few
-lines, presses Run, and sees the right answer without reading any docs.
+A Replit-like web IDE that spans languages: create a session, edit files, press Run, see stdout and
+results, keep state across evaluations, snapshot and restore, share a session with scoped
+capability links, and watch the session lease. The IDE itself performs **no execution** — it
+delegates every Run and eval to a **yin.box runtime**, so the language a program runs in is a
+property of the runtime the session is wired to, not of the IDE. Success means a first-time user
+types a few lines, presses Run, and sees the right answer without reading any docs.
 
 ## Positioning
 
-Every evaluation runs in its own JVM worker process (heap-capped, killable on timeout) and is
-recorded as immutable datoms, so sessions are content-addressed, time-travellable (snapshots),
-lease-governed and capability-scoped rather than login-governed. The IDE is the visible face of
-that substrate.
+The IDE is the visible face of Datom.World's computational substrate. Sessions are recorded as
+immutable datoms — content-addressed, time-travellable (snapshots), lease-governed and
+capability-scoped rather than login-governed. Execution is delegated across a runtime boundary to
+[yin.box](https://github.com/cannotkenpute/yin-box): a manifest drives a language frontend
+(Yin, Python, and later JavaScript, Lua, a Clojure subset, Rust) over the Yin.VM engine. The IDE
+does not run programs itself; it edits files and orchestrates runs.
 
 ## Operating Context
 
@@ -35,14 +39,17 @@ expressions into the REPL. Screens are 1280-1600px wide most of the time, someti
 
 ## Capabilities and Constraints
 
-- Language: the Yang Python subset — single-line `def f(x): return <expr>`, assignments
-  (`x = e`, `x += e`), expression statements, `print(...)`, ternary `if/else`, arithmetic and
-  comparisons. No loops, lists, dicts, imports or multi-line statements.
-- Files are Python text; one active file at a time; autosave.
+- Language: the language a session runs is its runtime's choice. The yin.box **Yang Python**
+  frontend supports single-line `def f(x): return <expr>`, assignments (`x = e`, `x += e`),
+  expression statements, `print(...)`, ternary `if/else`, arithmetic and comparisons (no loops,
+  lists, dicts, imports or multi-line statements); the bundled **CPython** runtime supports full
+  Python 3.12 with imports and packages. The IDE is language-agnostic — it edits text and
+  delegates execution.
+- Files are text; one active file at a time; autosave.
 - Sessions have a lease (renewable); a reclaimed lease blocks Run.
 - Share links carry a Shibi capability token (read/eval/write/snapshot/lease).
 - Prototype scope: no accounts, no OS-level user separation, no multi-tenant isolation beyond the
-  worker process and capability checks.
+  runtime boundary and capability checks.
 - The API and DOM contracts are fixed in `docs/WEB.md`; ids and `SBX.*` module APIs must not change.
 
 ## Brand Commitments

@@ -1,10 +1,23 @@
-# dao.sandbox — a browser Python IDE on Datom.World
+# dao.sandbox — the browser IDE for Datom.World
 
-Write Python in a browser, run it in a Linux container, and interact with a console or a Tkinter window in the same tab. **The web IDE uses CPython 3.12 for every program.** You don’t need an import or a `requirements.txt` file to use loops, conditionals, classes, or multiline functions.
+Write and run programs in a browser, and interact with a console or a Tkinter window in the same
+tab. **dao.sandbox is the IDE layer only**: it edits files, manages sessions, capabilities and
+leases, and sends each run to a **yin.box runtime** that performs the actual execution.
 
-[Datom.World](https://datom.world) manages session facts, capabilities, leases, and replay manifests. The standalone CLI still runs the smaller Yang/Yin language. The browser frontend is plain HTML, CSS, and JavaScript served by http-kit. No Node build or CDN is required.
+> **Where execution happens.** Today the IDE delegates to a bundled CPython 3.12 runtime (a
+> Linux container) for full Python, and a Yang/Yin expression frontend for the standalone CLI.
+> These are the **legacy adapter** paths. The long-term execution plane is
+> [yin.box](https://github.com/cannotkenpute/yin-box) — the Docker-independent runtime whose
+> manifests drive *any* language frontend (Yin, Python, and later JavaScript, Lua, a Clojure
+> subset, Rust). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the split.
 
-> **For trusted development environments only.** The server defaults to loopback. It has no account login, TLS, or global resource quotas, and uses a development signing secret. The host controller can operate Docker. Don’t expose it to the public internet.
+[Datom.World](https://datom.world) manages session facts, capabilities, leases, and replay
+manifests. The browser frontend is plain HTML, CSS, and JavaScript served by http-kit. No Node
+build or CDN is required.
+
+> **For trusted development environments only.** The server defaults to loopback. It has no
+> account login, TLS, or global resource quotas, and uses a development signing secret. The host
+> controller can operate Docker. Don't expose it to the public internet.
 
 [Quick start](#quick-start) · [Using the IDE](#using-the-ide) · [Tkinter](#tkinter) · [Completions](#inline-completions) · [Limits](#runtime-and-storage) · [API](#rest-api) · [Tests](#tests)
 
@@ -141,9 +154,16 @@ caller's, and it carries an optional `ttlSeconds` expiry. An eval that ran and f
 
 ## Architecture and CLI
 
+The repository has one responsibility — the IDE — and delegates execution to a runtime.
+
 - [web.clj](src/dao/sandbox/web.clj) serves the editor and JSON routes. [service.clj](src/dao/sandbox/service.clj) checks capabilities and leases and coordinates sessions.
-- [python.clj](src/dao/sandbox/python.clj) sends web executions to the [host controller](resources/box.py). [guest.py](resources/guest.py) executes code inside the container, not on the host. [display.py](resources/tk/display.py) handles Tk graphics and input.
-- [runtime.clj](src/dao/sandbox/runtime.clj) records file and execution facts for the original engine. The [CLI](src/dao/sandbox/cli.clj) uses Yang/Yin, **not CPython**. Its expression-oriented subset is useful for engine experiments, not general Python applications.
+- Execution is delegated across a **runtime boundary**. The current (legacy) adapters are
+  [python.clj](src/dao/sandbox/python.clj) → the [host controller](resources/box.py) →
+  [guest.py](resources/guest.py) (CPython in a container), and [runtime.clj](src/dao/sandbox/runtime.clj) /
+  the [CLI](src/dao/sandbox/cli.clj) for the Yang/Yin expression frontend. These are being replaced
+  by a single `yin.box` delegation path — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- [runtime.clj](src/dao/sandbox/runtime.clj) records file and execution facts for the replay
+  layer. Set up a session and run a program with:
 
 ```sh
 clojure -M:run demo
@@ -152,7 +172,9 @@ clojure -M:run snapshot
 clojure -M:run query '[:find ?e ?n :where [?e :name ?n]]'
 ```
 
-The original [engine contract](docs/CONTRACT.md) and [web design notes](docs/WEB.md) describe the initial architecture. For current web execution behavior, follow this README and [docs/PYTHON.md](docs/PYTHON.md).
+The [engine contract](docs/CONTRACT.md) and [web design notes](docs/WEB.md) describe the original
+architecture. For current execution behavior, follow this README and [docs/PYTHON.md](docs/PYTHON.md),
+and see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how execution is delegated to yin.box.
 
 ## Tests
 
