@@ -11,6 +11,24 @@
         ],
         "createdAt": "2026-12-26T20:20:57.573Z",
         "reason": "Replit-current warm-paper ground #faf7f2, user-confirmed direction (PRODUCT.md §Brand Commitments / DESIGN.md)"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "resources/public/index.html"
+        ],
+        "createdAt": "2026-12-26T20:54:53.759Z",
+        "reason": "Replit-current warm-paper ground #faf7f2 (token in app.css), user-confirmed direction"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "resources/public/index.html"
+        ],
+        "createdAt": "2026-12-26T20:56:47.592Z",
+        "reason": "False positive: index.html declares no shadows. The zero-offset accent ring (0 0 0 2px rgba(255,60,0,.18)) in app.css is a functional keyboard-focus indicator (WCAG), not decorative chromatic glow."
       }
     ]
   }

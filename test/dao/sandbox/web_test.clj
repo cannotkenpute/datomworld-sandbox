@@ -557,3 +557,90 @@
                   (is (= 200 (:status dr)))
                   (is (= "ok" (:status (:json dr))))
                   (is (true? (:closed (:json dr)))))))))))))
+
+
+;; =============================================================================
+;; Terminal routes (§2D): POST /api/sessions/:id/terminal + …/install
+;; =============================================================================
+
+(deftest terminal-routes
+  (with-server [srv {}]
+    (let [base (base-url srv)
+          create (request base {:method :post :path "/api/sessions" :body {:name "Term Box"}})
+          sid (:id (:json create))
+          token (:token (:json create))
+          term-path (str "/api/sessions/" sid "/terminal")
+          install-path (str "/api/sessions/" sid "/install")]
+      (testing "400 on a missing or blank command"
+        (let [r (request base {:method :post :path term-path :token token :body {}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))
+          (is (= "command is required" (:error (:json r)))))
+        (let [r (request base {:method :post :path term-path :token token :body {:command "  "}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))
+          (is (= "command is required" (:error (:json r)))))
+        (let [r (request base {:method :post :path term-path :token token :body {:command 42}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))))
+
+      (testing "400 on a missing or empty packages list"
+        (let [r (request base {:method :post :path install-path :token token :body {}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))
+          (is (= "packages is required" (:error (:json r)))))
+        (let [r (request base {:method :post :path install-path :token token :body {:packages []}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))
+          (is (= "packages is required" (:error (:json r)))))
+        (let [r (request base {:method :post :path install-path :token token :body {:packages "colorama"}})]
+          (is (= 400 (:status r)))
+          (is (= "bad_request" (:code (:json r))))))
+
+      (testing "403 without a token (both routes)"
+        (doseq [[m p b] [[:post term-path {:command "ls"}]
+                         [:post install-path {:packages ["colorama==0.4.6"]}]]]
+          (let [r (request base {:method m :path p :body b})]
+            (is (= 403 (:status r)) (str m " " p))
+            (is (= "error" (:status (:json r))))
+            (is (= "capability denied" (:error (:json r))))
+            (is (= "denied" (:code (:json r)))))))
+
+      (testing "403 with a bad token (both routes)"
+        (doseq [[m p b] [[:post term-path {:command "ls"}]
+                         [:post install-path {:packages ["colorama==0.4.6"]}]]]
+          (let [r (request base {:method m :path p :token "not-a-token" :body b})]
+            (is (= 403 (:status r)) (str m " " p))
+            (is (= "denied" (:code (:json r)))))))
+
+      (testing "wrong method -> 405"
+        (doseq [p [term-path install-path]]
+          (let [r (request base {:method :get :path p :token token})]
+            (is (= 405 (:status r)) (str "GET " p))
+            (is (= "method_not_allowed" (:code (:json r)))))))
+
+      (testing "a session that never ran reports the sandbox error (in-band 200)"
+        (when (web/service-available?)
+          (let [r (request base {:method :post :path term-path :token token
+                                 :body {:command "ls /work"}})
+                j (:json r)]
+            (is (= 200 (:status r)))
+            (is (= "error" (:status j)))
+            (is (= "run a Python file first to start the sandbox" (:error j)))
+            (is (= "/work" (:cwd j))))
+          (let [r (request base {:method :post :path install-path :token token
+                                 :body {:packages ["colorama==0.4.6"]}})]
+            ;; the service has no per-package error shape, so a non-auth
+            ;; failure surfaces through the shared §2.5 error envelope (400)
+            (is (= 400 (:status r)))
+            (is (= "error" (:status (:json r))))
+            (is (= "run a Python file first to start the sandbox" (:error (:json r)))))))
+
+      (testing "unknown session -> 404 not_found"
+        (when (web/service-available?)
+          (let [r (request base {:method :post
+                                 :path "/api/sessions/nope-nope/terminal"
+                                 :token token
+                                 :body {:command "ls"}})]
+            (is (= 404 (:status r)))
+            (is (= "not_found" (:code (:json r))))))))))

@@ -870,3 +870,104 @@
       (.interrupt t)
       (try (.join t 500) (catch InterruptedException _ nil))
       nil)))
+
+;; ---------------------------------------------------------------------------
+;; terminal -------------------------------------------------------------------
+
+(def ^:private no-sandbox-msg "run a Python file first to start the sandbox")
+
+(defn- term-container
+  "The session's terminal container name, or nil when there is no live
+  container to talk to: the session must be open, have a :python-name and a
+  session that never ran (:python-active falsey) has no container yet."
+  [s]
+  (let [nm (:python-name s)]
+    (when (and (= "open" (or (:status s) "open"))
+               (string? nm) (not (str/blank? nm))
+               (true? (boolean (:python-active s))))
+      nm)))
+
+(defn- safe-term-call
+  "Call the terminal facade function `fname` with `req`; never throws. A
+  missing dao.sandbox.term (or any controller failure) becomes a clean
+  {:status :error :error \"..\"} map."
+  [fname req]
+  (try
+    ((requiring-resolve (symbol "dao.sandbox.term" (name fname))) req)
+    (catch Throwable t
+      {:status :error
+       :error (str "terminal controller: " (or (ex-message t) (str t)))})))
+
+(defn op-terminal
+  "Run one shell line in the session's container. Cap :sandbox/eval (owner or a
+   shared eval token). Does not start the container: a session that has never
+   run has no container yet -> error \"run a Python file first to start the sandbox\"."
+  [state id command cwd bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/eval now)]
+    (if error
+      [state error]
+      (let [nm (term-container s)
+            cur-cwd (or (:term-cwd s) "/work")]
+        (if-not nm
+          [state (err no-sandbox-msg)]
+          (let [cmd (some-> command str)
+                res (if (str/blank? cmd)
+                      {:status :error :error "command is required" :exit-code 126
+                       :cwd cur-cwd :stdout "" :stderr "" :timed-out false :ms 0}
+                      (safe-term-call "exec!"
+                                      {:name nm
+                                       :command cmd
+                                       :cwd (or (not-empty (some-> cwd str)) cur-cwd)
+                                       :timeout 15}))
+                ok? (= :ok (:status res))
+                cwd' (or (:cwd res) cur-cwd)
+                s' (cond-> (assoc s :last-touch now)
+                     ok? (assoc :term-cwd cwd'))]
+            [(assoc-in state [:sessions id] s')
+             (if ok?
+               (ok {:stdout (or (:stdout res) "")
+                    :stderr (or (:stderr res) "")
+                    :exitCode (long (or (:exit-code res) 0))
+                    :cwd cwd'
+                    :timedOut (boolean (:timed-out res))
+                    :ms (long (or (:ms res) 0))})
+               (merge (err (or (:error res) "terminal command failed"))
+                      {:data {:exitCode (long (or (:exit-code res) 126))
+                              :cwd cwd'
+                              :stdout (or (:stdout res) "")
+                              :stderr (or (:stderr res) "")
+                              :timedOut (boolean (:timed-out res))}}))]))))))
+
+(defn- merge-packages
+  "Append `new` onto `old` keeping first-seen order, without duplicates."
+  [old new]
+  (vec (distinct (concat (or old []) new))))
+
+(defn op-install-packages
+  "pip install packages into the session's /deps/site; records :python-packages.
+   Cap :sandbox/eval."
+  [state id packages bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/eval now)]
+    (if error
+      [state error]
+      (let [nm (term-container s)
+            pkgs (vec (or packages []))]
+        (if-not nm
+          [state (err no-sandbox-msg)]
+          (if (empty? pkgs)
+            [state (err "packages is required")]
+            (let [res (safe-term-call "install!" {:name nm :packages pkgs})
+                  ok? (= :ok (:status res))
+                  installed (vec (or (:installed res) []))
+                  s' (cond-> (assoc s :last-touch now)
+                       ok? (assoc :python-packages
+                                  (merge-packages (:python-packages s) installed)))]
+              [(assoc-in state [:sessions id] s')
+               (if ok?
+                 (ok {:packages (vec (or (:packages res) pkgs))
+                      :installed installed
+                      :stdout (or (:stdout res) "")
+                      :exitCode (long (or (:exit-code res) 0))})
+                 (err (or (:error res) "package install failed")))])))))))

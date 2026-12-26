@@ -861,6 +861,113 @@
         (json-response 200 {"status" "ok" "output" (vec out)})))))
 
 
+;; -----------------------------------------------------------------------------
+;; Terminal (§2D): host-side allowlist + the session's Docker container.
+;; The bearer string is forwarded to the service untouched; the service
+;; enforces :sandbox/eval. A terminal failure is reported in-band (see
+;; terminal-response) so the client can read `cwd` after a refused command.
+;; -----------------------------------------------------------------------------
+
+(defn- term-cwd-of
+  "The session's current terminal cwd, for the `cwd` field on a terminal error."
+  [state-atom sid]
+  (try
+    (let [s (get-in @state-atom [:sessions sid])]
+      (not-empty (some-> (:term-cwd s) str)))
+    (catch Throwable _ nil)))
+
+(defn- term-denied? [res]
+  (let [code (some-> (:code res) status-str str/lower-case)
+        msg (str (or (:error res) ""))]
+    (or (contains? #{"denied" "forbidden" "unauthorized"} code)
+        (re-find #"(?i)capability denied|unauthori[sz]ed" msg))))
+
+(defn- terminal-response
+  "A terminal op's HTTP answer. Auth/session failures keep the §2.5 envelope
+  (403/404/503). Anything else is an in-band 200 `status: error` carrying the
+  command's exitCode and the unchanged cwd, next to the §2D ok body."
+  [res state-atom sid]
+  (cond
+    (= res ::unavailable) (unavailable)
+
+    (or (contains? #{"denied" "forbidden" "unauthorized"} (some-> (:code res) status-str str/lower-case))
+        (term-denied? res))
+    (error-response res)
+
+    (contains? #{"not_found" "not-found"} (some-> (:code res) status-str str/lower-case))
+    (error-response res)
+
+    (error-result? res)
+    (let [d (if (map? (:data res)) (:data res) {})
+          cwd (or (:cwd d) (term-cwd-of state-atom sid) "/work")]
+      (json-response 200 {"status" "error"
+                          "error" (or (:error res) "terminal command failed")
+                          "code" (or (:code res) "terminal_error")
+                          "exitCode" (long (or (:exitCode d) 126))
+                          "cwd" cwd
+                          "stdout" (or (:stdout d) "")
+                          "stderr" (or (:stderr d) "")
+                          "timedOut" (boolean (:timedOut d))}))
+
+    :else
+    (let [d (res-data res)]
+      (json-response 200 {"status" "ok"
+                          "stdout" (or (:stdout d) "")
+                          "stderr" (or (:stderr d) "")
+                          "exitCode" (long (or (:exitCode d) 0))
+                          "cwd" (or (:cwd d) (term-cwd-of state-atom sid) "/work")
+                          "timedOut" (boolean (:timedOut d))
+                          "ms" (long (or (:ms d) 0))}))))
+
+(defn- term-op-terminal
+  "POST /api/sessions/:id/terminal — shape the §2D table."
+  [state-atom sid token req]
+  (let [{:keys [body error]} (json-body req)
+        command (:command body)
+        cwd (:cwd body)]
+    (cond
+      error (err-response 400 "bad_request" error)
+      (not (string? command)) (err-response 400 "bad_request" "command is required")
+      (str/blank? command) (err-response 400 "bad_request" "command is required")
+      (and (some? cwd) (not (string? cwd)))
+      (err-response 400 "bad_request" "cwd must be a string")
+      :else
+      (let [res (service-call state-atom 'op-terminal
+                              [sid command (when (string? cwd) cwd) token])]
+        (cond
+          (= res ::unavailable) (unavailable)
+          (map? res) (terminal-response res state-atom sid)
+          :else (ok-response res))))))
+
+(defn- term-op-install
+  "POST /api/sessions/:id/install — shape the §2D table."
+  [state-atom sid token req]
+  (let [{:keys [body error]} (json-body req)
+        packages (:packages body)]
+    (cond
+      error (err-response 400 "bad_request" error)
+      (not (sequential? packages)) (err-response 400 "bad_request" "packages is required")
+      (str/blank? (str/join "" (map #(if (nil? %) "" (str %)) packages)))
+      (err-response 400 "bad_request" "packages is required")
+      :else
+      (let [pkgs (vec (map (fn [p] (if (string? p) p (str p))) packages))
+            res (service-call state-atom 'op-install-packages [sid pkgs token])]
+        (cond
+          (= res ::unavailable) (unavailable)
+          (error-result? res) (error-response res)
+          :else (ok-response res))))))
+
+(defn- op-terminal
+  "The §2D terminal handler (exposed for tests)."
+  [state-atom sid token req]
+  (term-op-terminal state-atom sid token req))
+
+(defn- op-install-packages
+  "The §2D install handler (exposed for tests)."
+  [state-atom sid token req]
+  (term-op-install state-atom sid token req))
+
+
 ;; =============================================================================
 ;; Routing
 ;; =============================================================================
@@ -955,6 +1062,12 @@
 
           (= action "output")
           (if (= method :get) (op-output state-atom sid token) (method-not-allowed))
+
+          (= action "terminal")
+          (if (= method :post) (term-op-terminal state-atom sid token req) (method-not-allowed))
+
+          (= action "install")
+          (if (= method :post) (term-op-install state-atom sid token req) (method-not-allowed))
 
           :else (not-found)))
 

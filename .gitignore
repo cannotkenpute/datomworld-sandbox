@@ -3,3 +3,5 @@ target/
 *.class
 .nrepl-port
 *.log
+__pycache__/
+*.pyc

@@ -1331,3 +1331,108 @@ body.reclaimed #console-panel,
   outline: none;
 }
 #file-list li .file-ren:hover { color: var(--accent-2); background: var(--hover-2); }
+
+/* ── terminal tab (terminal.js) ─────────────────────────────────────────── */
+#terminal-panel[hidden] { display: none; }
+.terminal-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel-2);
+}
+#tab-terminal { cursor: pointer; }
+#tab-terminal:hover { color: var(--text); }
+
+.terminal-output {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+.terminal-output .line {
+  margin: 0;
+  padding: 1px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #1e1816;
+}
+.terminal-output .line.out { color: #1e1816; }
+.terminal-output .line.err {
+  color: #b3261e;
+  background: rgba(198, 40, 40, 0.08);
+  padding: 2px 8px;
+  margin: 2px 0;
+  border-radius: 6px;
+}
+.terminal-output .line.info {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 11.5px;
+}
+.terminal-output .line.cmd {
+  color: var(--accent-2);
+  margin-top: 4px;
+}
+.terminal-output .line:empty { display: none; }
+.terminal-output:empty::before {
+  content: "Terminal — commands run inside the sandbox container. Try: ls -la, cd /work, pip install colorama";
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-style: italic;
+}
+
+.terminal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+.terminal-cwd {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  user-select: none;
+}
+.terminal-prompt {
+  flex: 0 0 auto;
+  color: var(--accent-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  user-select: none;
+}
+.terminal-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.terminal-input:disabled { color: #a39a94; cursor: not-allowed; }
+.terminal-row .btn { flex: 0 0 auto; }
+.terminal-panel[aria-busy="true"] .terminal-output .line.cmd { opacity: 0.7; }
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-row .btn { transition: none; }
+}
+
+/* conceal the console view while the Terminal tab is showing: the shell's
+   author display rules would otherwise beat the UA [hidden] default */
+#console-panel .repl-row[hidden],
+#console-panel #console-output[hidden] { display: none !important; }

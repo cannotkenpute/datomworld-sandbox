@@ -65,9 +65,10 @@
 
     <!-- ── console + REPL ─────────────────────────────────────── -->
     <section id="console-panel" aria-label="Console">
-      <div class="console-tabs">
-        <span class="console-tab active">Output</span>
-        <span class="console-tab">REPL</span>
+      <div class="console-tabs" role="tablist" aria-label="Console view">
+        <span class="console-tab active" role="tab">Output</span>
+        <span class="console-tab" role="tab">REPL</span>
+        <span class="console-tab" id="tab-terminal" role="tab" aria-controls="terminal-panel" aria-selected="false" title="Terminal — shell inside the sandbox (Ctrl+`)">Terminal</span>
         <span class="console-spacer"></span>
         <span class="console-hint">stdout · result · error</span>
       </div>
@@ -77,6 +78,17 @@
         <input id="repl-input" class="repl-input" type="text" placeholder="Python expression — Enter to run"
                autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         <button id="btn-repl" class="btn small primary" type="button" title="Evaluate expression">Run</button>
+      </div>
+      <div id="terminal-panel" class="terminal-panel" role="tabpanel" aria-labelledby="tab-terminal" aria-label="Terminal" hidden>
+        <div id="terminal-output" class="terminal-output" role="log" aria-live="polite"></div>
+        <div class="terminal-row">
+          <span id="terminal-cwd" class="terminal-cwd" title="Current directory: /work">/work</span>
+          <span class="terminal-prompt" aria-hidden="true">$</span>
+          <input id="terminal-input" class="terminal-input repl-input" type="text" placeholder="Command — Enter to run (pip install X installs a package)"
+                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Shell command" />
+          <button id="btn-terminal-run" class="btn small primary" type="button" title="Run command (Enter)">Run</button>
+          <button id="terminal-clear" class="btn small" type="button" title="Clear terminal output">Clear</button>
+        </div>
       </div>
     </section>
 
@@ -118,6 +130,7 @@
   <script src="/js/editor.js"></script>
   <script src="/js/files.js"></script>
   <script src="/js/console.js"></script>
+  <script src="/js/terminal.js"></script>
   <script src="/js/outline.js"></script>
   <script src="/js/tk.js"></script>
   <script src="/js/runner.js"></script>

@@ -781,3 +781,160 @@
       (let [before @a]
         (Thread/sleep 150)
         (is (= before @a))))))
+
+(defn- fake-terminal-session
+  "A session map with a fake container: :python-name set, :python-active true."
+  [id token]
+  (merge {:id id :name "Untitled" :token token
+          :python-name "dao-py-00000000-0000-0000-0000-000000000000"
+          :python-active true
+          :python-packages ["already==1.0"]
+          :sandbox nil :worker nil :worker-opts {}
+          :created-at T0 :last-touch T0 :status "open"
+          :last-result nil :eval-output []}))
+
+(defn- term-state
+  "State with one open, container-backed session and its owner token."
+  []
+  (let [id "t1"
+        tok (scoped-token id svc/caps nil)]
+    [{:sessions {id (fake-terminal-session id tok)} :seq 1} id tok]))
+
+(def ^:private term? (try (require 'dao.sandbox.term) true (catch Throwable _ false)))
+
+(when-not term?
+  (println "SKIP service-test terminal success-path assertions -- dao.sandbox.term not on the classpath yet"))
+
+(deftest terminal-ops
+  (testing "no session -> not_found"
+    (let [[_ r] (svc/op-terminal (svc/initial-state) "nope" "ls" "/work" nil)]
+      (is (= "error" (:status r)))
+      (is (= "not_found" (:code r))))
+    (let [[_ r] (svc/op-install-packages (svc/initial-state) "nope" ["x"] nil)]
+      (is (= "error" (:status r)))
+      (is (= "not_found" (:code r)))))
+
+  (testing "cap :sandbox/eval denied without a token"
+    (let [[st id _] (term-state)
+          [_ r] (svc/op-terminal st id "ls" "/work" nil)
+          [_ r2] (svc/op-install-packages st id ["colorama==0.4.6"] nil)]
+      (is (= "error" (:status r)))
+      (is (= "capability denied" (:error r)))
+      (is (= "denied" (:code r)))
+      (is (= "denied" (:code r2)))
+      (is (= "capability denied" (:error r2))))
+    (testing "a read-only token is also denied"
+      (let [[st id _] (term-state)
+            ro (scoped-token id [:sandbox/read] nil)
+            [_ r] (svc/op-terminal st id "ls" "/work" ro)]
+        (is (= "denied" (:code r))))))
+
+  (testing "eval cap accepted when a token is present, but no container yet"
+    (let [[st id tok] (term-state)
+          shared (scoped-token id [:sandbox/eval] nil)]
+      (is (some? tok))
+      ;; a session that never ran (:python-active false) refuses with the message
+      (let [st2 (assoc-in st [:sessions id :python-active] false)
+            [_ r2] (svc/op-terminal st2 id "ls" "/work" tok)]
+        (is (= "error" (:status r2)))
+        (is (= "run a Python file first to start the sandbox" (:error r2))))
+      ;; and a session that never had :python-name refuses the same way
+      (let [st3 (update-in st [:sessions id] dissoc :python-name)
+            [_ r3] (svc/op-terminal st3 id "ls" "/work" tok)
+            [_ r4] (svc/op-install-packages st3 id ["colorama==0.4.6"] tok)]
+        (is (= "run a Python file first to start the sandbox" (:error r3)))
+        (is (= "run a Python file first to start the sandbox" (:error r4))))
+      ;; the eval-scoped token is not refused for lack of capability
+      (let [st2 (assoc-in st [:sessions id :python-active] false)
+            [_ r5] (svc/op-terminal st2 id "ls" "/work" shared)]
+        (is (not= "capability denied" (:error r5)))
+        (is (= "run a Python file first to start the sandbox" (:error r5))))))
+
+  (testing "blank command / empty packages are refused before the controller"
+    (let [[st id tok] (term-state)
+          [_ r] (svc/op-terminal st id "" "/work" tok)
+          [_ r2] (svc/op-install-packages st id [] tok)]
+      (is (= "error" (:status r)))
+      (is (= "command is required" (:error r)))
+      (is (= "error" (:status r2)))
+      (is (= "packages is required" (:error r2)))))
+
+  (testing "success path via with-redefs on dao.sandbox.term"
+    (if-not term?
+      (skipped "terminal-ops success path -- dao.sandbox.term not on the classpath yet")
+      (let [exec-req (atom nil)
+            inst-req (atom nil)
+            [st id tok] (term-state)]
+        (is (some? (requiring-resolve 'dao.sandbox.term/exec!)))
+        (is (some? (requiring-resolve 'dao.sandbox.term/install!)))
+        (with-redefs [dao.sandbox.term/exec!
+                      (fn [req]
+                        (reset! exec-req req)
+                        {:status :ok :stdout "hi\n" :stderr "" :exit-code 0
+                         :cwd "/work/sub" :timed-out false :ms 12 :error nil})
+                      dao.sandbox.term/install!
+                      (fn [req]
+                        (reset! inst-req req)
+                        {:status :ok :packages ["colorama==0.4.6"]
+                         :installed ["colorama==0.4.6"] :stdout ""
+                         :exit-code 0 :error nil})]
+          (testing "op-terminal ok: exec! called, cwd persisted, last-touch bumped"
+            (let [[st' r] (svc/op-terminal st id "echo hi" "/work" tok)
+                  s' (session-in st' id)]
+              (is (= "ok" (:status r)))
+              (is (= {:name "dao-py-00000000-0000-0000-0000-000000000000"
+                      :command "echo hi" :cwd "/work" :timeout 15}
+                     @exec-req))
+              (is (= "hi\n" (get-in r [:data :stdout])))
+              (is (= 0 (get-in r [:data :exitCode])))
+              (is (= "/work/sub" (get-in r [:data :cwd])))
+              (is (= false (get-in r [:data :timedOut])))
+              (is (= 12 (get-in r [:data :ms])))
+              (is (= "/work/sub" (:term-cwd s')))
+              (is (>= (long (:last-touch s')) (long (:last-touch (session-in st id)))))
+              (is (= "open" (:status s')))))
+          (testing "op-terminal error result: error map with data, cwd unchanged"
+            (let [[st' r] (with-redefs [dao.sandbox.term/exec!
+                                        (fn [_] {:status :error
+                                                 :error "command not allowed: vim"
+                                                 :exit-code 126 :cwd "/work/sub"})]
+                            (svc/op-terminal st id "vim x" "/work/sub" tok))]
+              (is (= "error" (:status r)))
+              (is (= "command not allowed: vim" (:error r)))
+              (is (= 126 (get-in r [:data :exitCode])))
+              (is (= "/work/sub" (get-in r [:data :cwd])))
+              (is (nil? (:term-cwd (session-in st' id))))))
+          (testing "op-install-packages ok: packages recorded (deduped) + last-touch bumped"
+            (let [[st' r] (svc/op-install-packages st id ["colorama==0.4.6"] tok)
+                  s' (session-in st' id)]
+              (is (= "ok" (:status r)))
+              (is (= {:name "dao-py-00000000-0000-0000-0000-000000000000"
+                      :packages ["colorama==0.4.6"]}
+                     @inst-req))
+              (is (= ["colorama==0.4.6"] (get-in r [:data :installed])))
+              (is (= 0 (get-in r [:data :exitCode])))
+              (is (= ["already==1.0" "colorama==0.4.6"] (:python-packages s')))
+              (is (>= (long (:last-touch s')) (long (:last-touch (session-in st id)))))))
+          (testing "op-install-packages error: no packages recorded"
+            (let [[st' r] (with-redefs [dao.sandbox.term/install!
+                                        (fn [_] {:status :error
+                                                 :error "no matching distribution"
+                                                 :exit-code 1 :packages []})]
+                            (svc/op-install-packages st id ["nope-xyz"] tok))]
+              (is (= "error" (:status r)))
+              (is (= "no matching distribution" (:error r)))
+              (is (= ["already==1.0"] (:python-packages (session-in st' id)))))))))
+
+  (testing "op-terminal never throws with a fake container name and no Docker"
+    (if (try (require 'dao.sandbox.term) true (catch Throwable _ false))
+      (let [[st id tok] (term-state)
+            st' (assoc-in st [:sessions id :python-name]
+                          "dao-py-00000000-0000-0000-0000-000000000000")
+            res (try (svc/op-terminal st' id "ls /work" "/work" tok)
+                     (catch Throwable t {:threw t}))]
+        (is (not (:threw (second res))) "op-terminal threw")
+        (let [r (second res)]
+          (is (contains? #{"ok" "error"} (:status r)))
+          (is (or (= "ok" (:status r))
+                  (string? (:error r))))))
+      (skipped "terminal-ops no-docker clean error -- dao.sandbox.term not on the classpath yet")))))

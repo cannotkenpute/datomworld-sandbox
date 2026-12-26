@@ -72,6 +72,10 @@ root.mainloop()
 
 The IDE shows a private 900 × 570 virtual display. Click inside to interact, drag the title bar to move it, or use the outer window controls to minimize, maximize, or stop. Use `Entry` or `simpledialog` instead of console `input()` in GUI programs. The guest does not connect to your desktop display. The viewer stops after ten minutes or 60 seconds without viewer requests.
 
+## Terminal
+
+The **Terminal** tab (Ctrl+`) runs a real shell inside the session's container. Commands execute with the sandbox's resource limits and no network. A host-side allowlist permits a fixed set of read-only utilities plus `pip install` and `python`; unknown commands are refused before reaching the container. See [docs/TERMINAL.md](docs/TERMINAL.md) for the allowlist, `cwd` rules, and the `/api/sessions/:id/terminal` API.
+
 ## Inline completions
 
 The default provider is local Ollama. Run it on the **server** at `127.0.0.1:11434` and install the base model:
