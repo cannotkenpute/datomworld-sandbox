@@ -480,7 +480,7 @@
                 (let [er (request base {:method :post
                                         :path (str "/api/sessions/" id "/eval")
                                         :token token
-                                        :body {:code "for i in range(3):\n  pass"}})
+                                        :body {:code "for i in range(3)\n  pass"}})
                       j (:json er)]
                   (is (= 200 (:status er)))
                   (is (= "error" (:status j)))

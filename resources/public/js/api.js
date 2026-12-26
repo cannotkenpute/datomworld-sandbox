@@ -153,9 +153,14 @@
     return { text: text };
   }
 
-  async function createSession(name) {
+  async function createSession(name, options) {
     var nm = (name === undefined || name === null || name === '') ? 'Untitled' : String(name);
-    return raw('POST', '/api/sessions', { name: nm });
+    var body = { name: nm };
+    if (options) {
+      body.cpuCores = options.cpuCores;
+      body.storageMb = options.storageMb;
+    }
+    return raw('POST', '/api/sessions', body);
   }
 
   async function listSessions() {
@@ -236,6 +241,9 @@
     putFile: putFile,
     getFile: getFile,
     evalCode: evalCode,
+    complete: function (prefix, suffix) {
+      return raw('POST', sessionUrl('/complete'), {prefix: prefix, suffix: suffix});
+    },
     runFile: runFile,
     snapshot: snapshot,
     listSnapshots: listSnapshots,

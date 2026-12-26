@@ -10,9 +10,9 @@ Everything is a fact (`[entity attribute value tx meta]`, append-only), streams 
 universal I/O boundary, and snapshots are replay manifests rather than VM dumps. There are
 no accounts and no login: the only authority is a Shibi capability token you carry.
 
-> **Honest scope.** This is a prototype, not a product. Python is a *subset* (see
-> [The Python you get](#the-python-you-get)). Isolation is one child JVM per session with a
-> heap cap and a timeout kill — not a container or microVM. There is no billing, no
+> **Local prototype.** The web IDE uses Yin for the original Python subset and
+> [Docker CPython](docs/PYTHON.md) for imports, open() and requirements.txt.
+> Do not expose the development service to untrusted users. There is no billing, no
 > multi-user accounts, and no TLS on the HTTP boundary.
 
 ---
@@ -35,6 +35,23 @@ no accounts and no login: the only authority is a Shibi capability token you car
 
 ---
 
+## Local inline completions (web editor)
+
+On the server host, start Ollama on loopback (`127.0.0.1:11434`) and run
+`ollama pull qwen2.5-coder:0.5b-base`. The normal web server serves the same
+completion endpoint to local and LAN clients; don't expose Ollama directly.
+A Python edit triggers a suggestion after a 420 ms pause. **Tab** accepts,
+**Esc** dismisses and **Ctrl+Space** requests a suggestion. The Qwen button in
+the status bar toggles suggestions per browser. Tab still indents if there
+is no suggestion. The ghost text isn't saved or executed until accepted.
+
+For writable sessions, `POST /api/sessions/:id/complete` receives a prefix
+and suffix and returns a single-line `completion`. The editor sends at most
+2,400 characters before and 600 after the caret to the sandbox server. It
+forwards that context only to its local Ollama model. This is local inference,
+not encrypted transport: use a trusted network, and avoid secrets in code.
+If the model isn't available, editing and Run still work.
+
 ## Quick start
 
 Requirements: JDK 17+ (21 is what it is developed on), [Clojure CLI](https://clojure.org/guides/install_clojure),
@@ -45,14 +62,17 @@ and the datom.world checkout on disk (the engine is consumed as a `:local/root` 
 # 1. point deps.edn at your datom.world checkout (if it isn't already)
 #    :deps {datomworld/datomworld {:local/root "/path/to/datomworld"}}
 
-# 2. run every test — 192 tests, 1915 assertions
+# For web CPython: Linux, /usr/bin/python3, Docker and this pinned image:
+docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+
+# 2. run the default tests
 clojure -M:test
 
 # 3. start the web IDE (default port 8080; pass a port as the first arg)
 clojure -M:web 8091
 #   dao.sandbox web IDE listening
 #   local: http://127.0.0.1:8091
-#   LAN:   http://192.168.1.20:8091
+#   loopback only
 #   api:   http://127.0.0.1:8091/api/health
 #   service: dao.sandbox.service loaded
 ```
@@ -263,6 +283,12 @@ the same ops, for LAN clients that want a streaming connection instead of HTTP.
 
 ## The Python you get
 
+In the **web IDE**, run `import math; print(math.sqrt(81))` to use CPython.
+Create `requirements.txt` (e.g. `colorama==0.4.6`) and run a `.py` file to
+install dependencies automatically. An empty manifest also selects CPython.
+See [limits, installation and session storage](docs/PYTHON.md).
+
+The following describes only the original **Yin** path and CLI.
 The Yang Python front-end is **expression-only**. A whole session file is compiled as:
 
 - **single-line `def`** — `def f(x): return x + 10`
@@ -315,7 +341,9 @@ takes `now` explicitly. Demo scratch output lands under `$TMPDIR` (falling back 
 ## Tests
 
 ```bash
-clojure -M:test                    # everything: 192 tests, 1915 assertions
+clojure -M:test                    # default suite
+DAO_DOCKER_TEST=1 clojure -M:test  # include live Docker/PyPI integration
+/usr/bin/python3 -m unittest discover -s test/python
 clojure -M:test -n dao.sandbox.isolation-test
 clojure -M:accept                  # the end-to-end acceptance test only
 ```
@@ -375,7 +403,7 @@ What is real:
 
 What is *not* real yet (so you don't mistake it for a product):
 
-- No OS-level isolation: the worker is a child JVM, not a container or microVM. A hostile
+- On the Yin path there is no OS-level isolation: the worker is a child JVM, not a container or microVM. A hostile
   `eval` should be assumed able to do anything the `kshen` user can do; run it on a
   trusted LAN only.
 - No TLS, no rate limiting, no audit log retention beyond the fact log, no multi-tenant

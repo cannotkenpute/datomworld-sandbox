@@ -28,6 +28,7 @@
     (`:eval-output`), because in worker mode stdout lives in the child JVM."
   (:require [clojure.string :as str]
             [dao.sandbox.runtime :as rt]
+            [dao.sandbox.python :as py]
             [dao.sandbox.shibi :as shibi]
             [dao.sandbox.facts :as facts]
             [dao.sandbox.snapshot :as snap]
@@ -198,6 +199,12 @@
     {:state (or st "unknown")
      :remainingMs (long rem)}))
 
+(defn may-complete? [state sid bearer]
+  (let [now (now-ms)
+        [s error] (check state sid bearer :sandbox/write now)]
+    (and (not error) (= "open" (:status s))
+         (= "granted" (rt/lease-state (:sandbox s) now)))))
+
 (defn summary
   "JSON-safe summary of a session at `now`:
   {:id :name :status :files [path ..] :lease {:state :remainingMs}
@@ -206,6 +213,8 @@
   (let [sbx (:sandbox session)
         opts (or (:worker-opts session) {})
         winfo (when-let [w (:worker session)] (iso-info w))
+        python? (and (= "open" (:status session))
+                     (or (= :cpython (:runtime session)) (:python-active session)))
         mode (cond
                winfo (some-> (:mode winfo) name)
                (:worker session) "process"
@@ -215,9 +224,11 @@
      :status (or (:status session) "open")
      :files (vec (:sandbox/file-order sbx))
      :lease (lease-info sbx now)
-     :sandbox {:mode mode
-               :memoryMb (long (or (:memory-mb opts) worker-memory-mb))
-               :timeoutMs (long (or (:timeout-ms opts) worker-timeout-ms))}}))
+     :sandbox {:mode (if python? "cpython" mode)
+               :cpuCores (:cpuCores session 1) :storageMb (:storageMb session 64)
+               :pythonActive (boolean (and (:python-active session) (= "open" (:status session))))
+               :memoryMb (if python? 768 (long (or (:memory-mb opts) worker-memory-mb)))
+               :timeoutMs (if python? 10000 (long (or (:timeout-ms opts) worker-timeout-ms)))}}))
 
 ;; ---------------------------------------------------------------------------
 ;; lifecycle helpers
@@ -225,6 +236,7 @@
 (defn- stop-worker!
   "Best-effort isolation/stop! of a session's worker (never throws)."
   [session]
+  (py/stop! session)
   (when-let [w (:worker session)]
     (try (iso-stop! w) (catch Throwable _ nil)))
   nil)
@@ -287,7 +299,7 @@
   grantee = session id). opts: {:name \"Untitled\"} plus optional test-friendly
   :now, :lease-duration-ms, :lease-max-tenure-ms, :dir.
   Returns data {:id :name :token}."
-  [state {:keys [name now lease-duration-ms lease-max-tenure-ms dir] :as _opts}]
+  [state {:keys [name now lease-duration-ms lease-max-tenure-ms dir] :as opts}]
   (let [now (long (or now (now-ms)))
         seq' (inc (long (or (:seq state) 0)))
         id (str "s" seq')
@@ -298,11 +310,14 @@
                      :memory-mb worker-memory-mb :timeout-ms worker-timeout-ms}
         lease-dur (long (or lease-duration-ms default-lease-duration-ms))
         lease-tenure (long (or lease-max-tenure-ms default-lease-max-tenure-ms))
+        cores (get opts :cpuCores 1)
+        storage (get opts :storageMb 64)
         created (try
+                  (py/validate! cores storage)
                   (let [sbx (rt/create {:name sname :owner id :dir base-dir :now now
                                         :lease-duration-ms lease-dur
                                         :lease-max-tenure-ms lease-tenure})
-                        w (iso-start worker-opts)
+                        w (when-not (= :cpython (:runtime opts)) (iso-start worker-opts))
                         tok (shibi/mint {:issuer "dao-sandbox"
                                          :grantee id
                                          :caps (set caps)
@@ -315,6 +330,9 @@
       (let [s {:id id
                :name sname
                :token (:token created)
+               :cpuCores cores :storageMb storage
+               :runtime (:runtime opts)
+               :python-name (str "dao-py-" (UUID/randomUUID))
                :sandbox (:sbx created)
                :worker (:worker created)
                :worker-opts worker-opts
@@ -507,13 +525,22 @@
 (defn- do-eval
   "Shared body of op-eval / op-run: gate on open+lease, compile, run in the
   session worker, update state."
-  [state s code now]
+  [state s code path now]
   (let [{:keys [state session error]} (gate state s now)]
     (if error
       [state error]
       (let [s (update session :sandbox renew-quietly now)]
-        (if-let [w (:worker s)]
-          (let [compiled (try
+        (cond
+          (= path "requirements.txt") [state (err "Run a Python file instead of requirements.txt")]
+          (py/needed? s (str code))
+          (let [[s' res] (py/evaluate s (str code) path)
+                data (eval-data res)
+                updated (-> s' (assoc :last-touch now :last-result data)
+                            (update :eval-output #(into (vec %) (:output data))))]
+            [(assoc-in state [:sessions (:id s)] updated) (ok data)])
+          (:worker s)
+          (let [w (:worker s)
+                compiled (try
                            {:value (compile-script (str code))}
                            (catch Throwable t {:error t}))]
             (if-let [t (:error compiled)]
@@ -544,7 +571,7 @@
                                   :last-result data
                                   :eval-output (into (vec (:eval-output s)) out)))]
                 [(assoc-in state [:sessions (:id s')] s') (ok data)])))
-          [state (err "no worker for session")])))))
+          :else [state (err "no worker for session")])))))
 
 (defn op-eval
   "Compile `code` with pyfront/compile-script and evaluate it in the session's
@@ -556,7 +583,7 @@
         [s error] (check state id bearer :sandbox/eval now)]
     (if error
       [state error]
-      (do-eval state s code now))))
+      (do-eval state s code nil now))))
 
 (defn op-run
   "Read file `path` and evaluate its source. Cap: :sandbox/eval."
@@ -568,7 +595,7 @@
       (let [src (get (:sandbox/files (:sandbox s)) (str path))]
         (if (nil? src)
           [state (err "no such file" "not_found")]
-          (do-eval state s src now))))))
+          (do-eval state s src (str path) now))))))
 
 ;; ---------------------------------------------------------------------------
 ;; share / renew / close
@@ -668,6 +695,11 @@
      state
      (:sessions state))))
 
+(defn shutdown! [state-atom]
+  (locking state-atom
+    (doseq [s (vals (:sessions @state-atom)) :when (= "open" (:status s))]
+      (stop-worker! s))))
+
 (defn start-sweeper!
   "Start a daemon thread calling (swap! state-atom sweep! (System/currentTimeMillis))
   every interval-ms. Returns an idempotent stop-fn that interrupts the thread."
@@ -680,7 +712,7 @@
                        (try
                          (Thread/sleep interval)
                          (when-not @stopped
-                           (swap! state-atom sweep! (System/currentTimeMillis)))
+                           (locking state-atom (swap! state-atom sweep! (System/currentTimeMillis))))
                          (catch InterruptedException _ nil)
                          (catch Throwable _ nil))))
                    "dao-sandbox-sweeper")]

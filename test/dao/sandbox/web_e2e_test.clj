@@ -181,6 +181,23 @@
               (is (not (str/blank? (str owner))) "owner token is non-blank"))
 
             ;; -------------------------------------------------------------
+            (testing "completion requires write access and bounded context"
+              (let [path (str "/api/sessions/" sid "/complete")
+                    body {:prefix "def add(a, b):\n    return " :suffix "\n"}]
+                (is (= 403 (:status (call! client "POST" path {:body body}))))
+                (is (= 400 (:status (call! client "POST" path
+                                           {:token owner :body (assoc body :suffix (apply str (repeat 801 "x")))}))))
+                (when (System/getenv "DAO_OLLAMA_TEST")
+                  (let [result (call! client "POST" path {:token owner :body body :timeout-s 20})]
+                    (is (= 200 (:status result)))
+                    (is (not (str/blank? (jget result "completion"))))))))
+
+            (testing "A fresh web session executes full Python without an import"
+              (let [code "n = 0\nif n > 1:\n    print('high')\nelif n == 1:\n    print('one')\nelse:\n    print('zero')"
+                    r (call! client "POST" (str "/api/sessions/" sid "/eval")
+                             {:token owner :body {:code code}})]
+                (is (= ["zero"] (jget r "output")) (:text r))))
+
             (let [main-py "def square(x): return x * x\nprint(square(6))\n"
                   put (call! client "PUT" (str "/api/sessions/" sid "/files/main.py")
                              {:token owner :body {:source main-py}})]
@@ -297,6 +314,10 @@
                               (str "ro get file http: " (:text gf)))
                           (when (= 200 (:status gf))
                             (is (string? (jget gf "source")) (str "ro get file body: " (:text gf))))))
+
+                      (testing "read-only token cannot request inference"
+                        (is (= 403 (:status (call! client "POST" (str "/api/sessions/" sid "/complete")
+                                                   {:token ro :body {:prefix "print(" :suffix ")"}})))))
 
                       (testing "read-only token cannot write (403)"
                         (let [w (call! client "PUT" (str "/api/sessions/" sid "/files/x.py")

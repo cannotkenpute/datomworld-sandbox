@@ -415,6 +415,43 @@
     });
   }
 
+  function wireNewSession() {
+    var open = $('btn-new-session');
+    var dialog = $('session-dialog');
+    var form = $('session-form');
+    if (!open || !dialog || !form) return;
+    var create = $('session-create');
+    var cancel = $('session-cancel');
+    var error = $('session-error');
+    open.disabled = false;
+    open.onclick = function () { error.hidden = true; dialog.showModal(); };
+    cancel.onclick = function () { dialog.close(); };
+    dialog.oncancel = function (ev) { if (create.disabled) ev.preventDefault(); };
+    form.onsubmit = async function (ev) {
+      ev.preventDefault();
+      if (create.disabled) return;
+      create.disabled = cancel.disabled = true;
+      error.hidden = true;
+      try {
+        await flushSaves();
+        if (Object.keys(getState().dirty || {}).length) throw new Error('Save your edits before switching sessions.');
+        var fields = form.elements;
+        var created = await SBX.api.createSession(fields.sessionName.value.trim(), {
+          cpuCores: fields.cpuCores.valueAsNumber,
+          storageMb: fields.storageMb.valueAsNumber
+        });
+        writeSaved(created);
+        var saved = readSaved();
+        if (!saved || saved.id !== created.id) throw new Error('Enable browser storage to switch sessions.');
+        global.location.replace(global.location.pathname);
+      } catch (err) {
+        error.textContent = errMsg(err);
+        error.hidden = false;
+        create.disabled = cancel.disabled = false;
+      }
+    };
+  }
+
   function wireGlobals() {
     if (globalWired || !doc || !doc.addEventListener) return;
     globalWired = true;
@@ -510,7 +547,7 @@
   // Read-only mode
   // ---------------------------------------------------------------------------
 
-  var READONLY_DISABLE = ['btn-run', 'btn-snapshot', 'btn-share', 'btn-renew', 'btn-new-file', 'btn-repl', 'repl-input'];
+  var READONLY_DISABLE = ['btn-run', 'btn-snapshot', 'btn-share', 'btn-renew', 'btn-new-file', 'btn-packages', 'btn-repl', 'repl-input'];
 
   function applyReadOnly(readOnly) {
     if (!readOnly) return;
@@ -794,6 +831,7 @@
     initModules(functions);
     wireEditor();
     wireGlobals();
+    wireNewSession();
     applyReadOnly(readOnly);
 
     // 6. Chrome: render now and on every store change.

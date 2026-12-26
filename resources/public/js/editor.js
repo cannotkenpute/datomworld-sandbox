@@ -254,11 +254,70 @@
     state.lines.textContent = nums.join('\n');
   }
 
+  // The highlighted layer is paint only. Never put unaccepted text in the
+  // textarea, the undo stack, autosave or the execution request.
+  var ghost = null, ticket = 0, timer = null, anchor = null, inFlight = false;
+  var enabled = true;
+  try { enabled = localStorage.getItem('dao.inline') !== 'off'; } catch (_) {}
+
+  function badge(label) {
+    var btn = document.getElementById('inline-ai');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(enabled));
+    btn.textContent = 'Qwen 0.5B · ' + (enabled ? (label || 'On') : 'Off');
+  }
+
+  function dismiss() {
+    ticket++;
+    clearTimeout(timer);
+    anchor = null;
+    if (ghost) { ghost = null; render(); }
+    badge();
+  }
+
+  function current(a) {
+    var ta = state.ta;
+    return enabled && a && a.id === ticket && !state.readOnly && ta === document.activeElement &&
+      ta.selectionStart === a.pos && ta.selectionEnd === a.pos && ta.value === a.source &&
+      a.file === SBX.store.get().activeFile;
+  }
+
+  function requestHint(manual) {
+    dismiss();
+    var ta = state.ta;
+    if (!enabled || !ta || !SBX.store || !SBX.api || !SBX.api.complete) return;
+    var s = SBX.store.get(), pos = ta.selectionStart, source = ta.value;
+    if (s.readOnly || !/\.py$/i.test(s.activeFile || '') || ta.selectionEnd !== pos ||
+        !source.slice(0,pos).trim() || (!manual && /[\w]/.test(source.charAt(pos)))) return;
+    var a = anchor = {id: ticket, pos: pos, source: source, file: s.activeFile};
+    async function ask() {
+      if (!current(a)) return;
+      if (inFlight) { timer = setTimeout(ask, 100); return; }
+      inFlight = true;
+      badge('Thinking…');
+      try {
+        var r = await SBX.api.complete(source.slice(Math.max(0,pos-2400),pos),source.slice(pos,pos+600));
+        if (!current(a)) return;
+        if (r && r.completion && r.completion.trim()) {
+          ghost = {at: a, text: r.completion};
+          render();
+          badge('Tab to accept');
+        } else badge(manual ? 'No suggestion' : 'On');
+      } catch (_) { if (current(a)) badge('Unavailable'); }
+      finally { inFlight = false; }
+    }
+    timer = setTimeout(ask, manual ? 0 : 420);
+  }
+
   function render() {
     if (!state.ta || !state.hl) return;
     var v = state.ta.value;
     // trailing newline keeps the overlay's last line as tall as the textarea's
-    state.hl.innerHTML = highlight(v) + '\n';
+    if (ghost && current(ghost.at)) {
+      var pos = ghost.at.pos;
+      state.hl.innerHTML = highlight(v.slice(0,pos)) + '<span class="inline-ghost">' +
+        escapeHtml(ghost.text) + '</span>' + highlight(v.slice(pos)) + '\n';
+    } else state.hl.innerHTML = highlight(v) + '\n';
     renderGutter(v);
   }
 
@@ -366,8 +425,10 @@
   // DOM event handlers (module-level so they can be detached on re-mount)
   // ---------------------------------------------------------------------------
 
-  function handleInput() {
+  function handleInput(e) {
+    dismiss();
     renderAndEmit();
+    if (!e.isComposing && !/^delete/.test(e.inputType || '')) requestHint(false);
   }
 
   function handleKeyDown(e) {
@@ -378,6 +439,16 @@
     var key = e.key;
     var mod = e.ctrlKey || e.metaKey;
 
+    if (key === 'Escape' && anchor) { e.preventDefault(); dismiss(); return; }
+    if (mod && (e.code === 'Space' || key === ' ')) {
+      e.preventDefault(); requestHint(true); return;
+    }
+    if (key === 'Tab' && !mod && !e.shiftKey && !e.altKey && ghost && current(ghost.at)) {
+      e.preventDefault();
+      var completion = ghost.text;
+      dismiss(); insertText(completion); dismiss(); return;
+    }
+    if (key !== 'Shift' && key !== 'Control' && key !== 'Meta') dismiss();
     // Ctrl/Cmd+Enter -> run
     if (mod && !e.altKey && (key === 'Enter' || key === 'Return' || e.keyCode === 13)) {
       e.preventDefault();
@@ -482,6 +553,16 @@
 
     state.lastEmitted = ta.value;
 
+    var toggle = document.getElementById('inline-ai');
+    if (toggle) toggle.onclick = function () {
+      enabled = !enabled;
+      try { localStorage.setItem('dao.inline', enabled ? 'on' : 'off'); } catch (_) {}
+      dismiss();
+    };
+    badge();
+    ta.addEventListener('blur', dismiss);
+    ta.addEventListener('pointerdown', dismiss);
+    ta.addEventListener('selectionchange', function () { if (anchor && !current(anchor)) dismiss(); });
     ta.addEventListener('input', handleInput);
     ta.addEventListener('scroll', syncScroll);
     ta.addEventListener('keydown', handleKeyDown);
@@ -497,6 +578,7 @@
   }
 
   function setValue(text) {
+    dismiss();
     var ta = state.ta;
     if (!ta) return;
     var v = (text === null || text === undefined) ? '' : String(text);
@@ -518,6 +600,7 @@
   }
 
   function setReadOnly(flag) {
+    if (flag) dismiss();
     state.readOnly = !!flag;
     var ta = state.ta;
     if (ta) {

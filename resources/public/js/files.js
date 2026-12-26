@@ -95,7 +95,7 @@
     }
   }
 
-  function createFile() {
+  function createFile(path) {
     var state = getState();
     if (!state) return;
     if (state.readOnly) {
@@ -103,7 +103,7 @@
       return;
     }
 
-    var raw = window.prompt('New file name', 'untitled.py');
+    var raw = path || window.prompt('New file name', 'untitled.py');
     if (raw === null) return; // cancelled
     var name = cleanPath(raw);
     if (!name) {
@@ -292,6 +292,8 @@
     if (sig === lastSig) return;
     lastSig = sig;
 
+    var help = document.getElementById('package-help');
+    if (help) help.hidden = state.activeFile !== 'requirements.txt';
     renderList(state, names);
     renderTabs(state, names);
   }
@@ -312,8 +314,11 @@
         });
       }
 
-      // Delegated click fallback on #file-list in case items are rebuilt
-      // externally; per-item handlers still work via bubbling stopPropagation.
+      var packages = document.getElementById('btn-packages');
+      if (packages) packages.addEventListener('click', function () {
+        createFile('requirements.txt');
+      });
+
       if (SBX.store && typeof SBX.store.on === 'function') {
         SBX.store.on(function () { render(); });
       } else if (SBX.store && typeof SBX.store.subscribe === 'function') {

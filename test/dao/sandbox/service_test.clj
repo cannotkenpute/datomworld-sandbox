@@ -397,7 +397,7 @@
     (skipped "eval-errors-are-status-error-not-op-error")
     (let [[st id bearer] (fresh-session {:name "Errs"})]
       (testing "syntax error from pyfront"
-        (let [[st2 res] (svc/op-eval st id "import os" bearer)
+        (let [[st2 res] (svc/op-eval st id "if True:" bearer)
               data (:data res)]
           (is (= "ok" (:status res)))
           (is (= "error" (:status data)))

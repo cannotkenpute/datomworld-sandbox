@@ -10,7 +10,7 @@
      (start! {:port 8080}) -> {:port .. :state <atom> :server <HttpServer>
                                :stop-fn .. :sweeper <stop-fn|nil>}
      (stop! server)        -> :stopped
-     (-main [port])        ; start, print local + LAN URLs, block forever
+     (-main [port])        ; start, print local URL, block forever
 
    AUTH (dev-grade, documented): `Authorization: Bearer <token>` or `?token=`.
    The bearer string is passed through to the service untouched; the service
@@ -50,6 +50,7 @@
     [clojure.java.io :as io]
     [clojure.string :as str]
     [dao.sandbox.serve :as serve]
+    [dao.sandbox.completion :as completion]
     [org.httpkit.server :as http])
   (:import
     (java.io ByteArrayOutputStream File InputStream)
@@ -63,7 +64,7 @@
 
 (def default-port 8080)
 
-(def ^:private default-ip "0.0.0.0")
+(def ^:private default-ip "127.0.0.1")
 
 (def ^:private default-sweeper-ms 1000)
 
@@ -480,7 +481,7 @@
   (let [{:keys [body error]} (json-body req)]
     (if error
       (err-response 400 "bad_request" error)
-      (ok-response (service-call state-atom 'op-create [(select-keys body [:name])])))))
+      (ok-response (service-call state-atom 'op-create [(assoc (select-keys body [:name :cpuCores :storageMb]) :runtime :cpython)])))))
 
 (defn- op-list [state-atom]
   (let [res (service-call state-atom 'op-list [])]
@@ -608,6 +609,20 @@
                       "output" (vec (or (:output d) []))
                       "error" (:error d)
                       "ms" (or (:ms d) 0)}))))
+
+(defn- op-complete [state-atom sid token req]
+  ;; Inference never holds the session registry lock or executes editor text.
+  (let [{:keys [body error]} (json-body req)
+        {:keys [prefix suffix]} body
+        allowed? (svc 'may-complete?)]
+    (cond
+      (not (and allowed? (allowed? @state-atom sid token)))
+      (err-response 403 "denied" "Open writable session required")
+      (or error (not (string? prefix)) (not (string? suffix))
+          (> (count prefix) 3000) (> (count suffix) 800))
+      (err-response 400 "bad_request" "Invalid completion context")
+      :else (try (json-response {"completion" (completion/suggest prefix suffix)})
+                 (catch Exception _ (err-response 503 "unavailable" "Local Ollama unavailable"))))))
 
 (defn- op-eval [state-atom sid token req]
   (let [{:keys [body error]} (json-body req)]
@@ -836,6 +851,9 @@
       (and (= "sessions" (first parts)) (= 3 (count parts)))
       (let [action (nth parts 2)]
         (cond
+          (= action "complete")
+          (if (= method :post) (op-complete state-atom sid token req) (method-not-allowed))
+
           (= action "eval")
           (if (= method :post) (op-eval state-atom sid token req) (method-not-allowed))
 
@@ -911,7 +929,7 @@
 
    Options:
      :port         listen port (default 8080; 0 picks an ephemeral port)
-     :ip           bind address (default \"0.0.0.0\", so the LAN can reach it)
+     :ip           bind address (default loopback)
      :state        existing state atom (or initial state map) to share with the
                    service; default (service/initial-state)
      :sweeper-ms   lease sweeper interval in ms (default 1000; nil/0 disables)
@@ -945,6 +963,7 @@
                            (when (instance? clojure.lang.IDeref p)
                              (deref p 2000 nil)))
                          (catch Throwable _ nil))
+                       (when-let [shutdown (svc 'shutdown!)] (shutdown state-atom))
                        :stopped)
                      :stopped))]
      {:port actual-port
@@ -967,7 +986,7 @@
 
 (defn -main
   "CLI entry: `clojure -M:web [port]` (default 8080). Starts the server, prints
-   the local and LAN URLs, then blocks until the JVM is killed."
+   the local URL, then blocks until the JVM is killed."
   [& args]
   (let [port (or (try (some-> (first args) str/trim Integer/parseInt)
                       (catch Exception _ nil))
@@ -975,7 +994,7 @@
         {:keys [port] :as srv} (start! {:port port})]
     (println "dao.sandbox web IDE listening")
     (println (str "  local: http://127.0.0.1:" port))
-    (println (str "  LAN:   http://" (serve/lan-ip) ":" port))
+    (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable (fn [] (stop! srv))))
     (println (str "  api:   http://127.0.0.1:" port "/api/health"))
     (println (if (service-available?)
                "  service: dao.sandbox.service loaded"

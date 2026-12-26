@@ -17,6 +17,7 @@
       </div>
 
       <div class="topbar-mid">
+        <button type="button" class="btn small" id="btn-new-session" disabled>New session</button>
         <span id="session-name" title="Session name">Untitled</span>
         <span id="session-status" data-state="idle" title="Session status">idle</span>
       </div>
@@ -33,6 +34,7 @@
       <div class="side-section side-files">
         <div class="side-head">
           <span class="side-title">FILES</span>
+          <button id="btn-packages" class="btn small" type="button" title="Create or edit requirements.txt. Without it, Run installs packages for common imports automatically.">Packages</button>
           <button id="btn-new-file" class="icon-btn" type="button" title="New file" aria-label="New file">+</button>
         </div>
         <ul id="file-list" class="file-list"></ul>
@@ -55,6 +57,8 @@
     <!-- ── workspace (tabs + editor) ──────────────────────────── -->
     <main id="workspace">
       <div id="tabs" class="tabs" role="tablist" aria-label="Open files"></div>
+      <p id="package-help" hidden>List one PyPI package per line, for example <code>colorama==0.4.6</code>. Wheels only, no URLs or pip options.
+        Select a Python file and press <strong>Run</strong> to install automatically. Without requirements.txt, Run detects common imports.</p>
       <div id="editor-host" class="editor-host"></div>
     </main>
 
@@ -78,10 +82,26 @@
     <!-- ── statusbar ──────────────────────────────────────────── -->
     <footer id="statusbar">
       <span id="status-text">Ready</span>
+      <button id="inline-ai" type="button" aria-pressed="true" title="Local Ollama · Tab accepts · Esc dismisses · Ctrl+Space suggests">Qwen 0.5B · On</button>
       <span id="status-right"></span>
     </footer>
 
     <!-- ── overlays ───────────────────────────────────────────── -->
+    <dialog id="session-dialog" aria-labelledby="session-title">
+      <form id="session-form" class="modal-card narrow">
+        <h2 id="session-title">New session</h2>
+        <p>This browser will reopen the new session instead of the current one. Files won’t carry over.</p>
+        <label class="field">Session name<input name="sessionName" type="text" placeholder="Untitled" autofocus /></label>
+        <label class="field">CPU cores (1–4)<input name="cpuCores" type="number" required min="1" max="4" value="1" /></label>
+        <label class="field">Storage (16–256 MiB)<input name="storageMb" type="number" required min="16" max="256" value="64" /></label>
+        <p>Temporary files in /work reset on session close, expiry or timeout. Packages have a separate 384 MiB limit.</p>
+        <p id="session-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="session-cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="session-create">Create session</button>
+        </div>
+      </form>
+    </dialog>
     <div id="modal-root"></div>
     <div id="toast-root" aria-live="polite"></div>
 
@@ -98,6 +118,7 @@
   <script src="/js/files.js"></script>
   <script src="/js/console.js"></script>
   <script src="/js/outline.js"></script>
+  <script src="/js/tk.js"></script>
   <script src="/js/runner.js"></script>
   <script src="/js/snapshots.js"></script>
   <script src="/js/share.js"></script>

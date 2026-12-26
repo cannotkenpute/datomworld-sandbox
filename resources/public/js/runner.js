@@ -8,6 +8,31 @@
   var SBX = (window.SBX = window.SBX || {});
   var busy = false;
   var wired = false;
+  var waiting = null;
+
+  function inputMode(question) {
+    waiting = question;
+    var field = document.getElementById('repl-input');
+    var send = document.getElementById('btn-repl');
+    var stop = document.getElementById('btn-stop-input');
+    var prefix = document.querySelector('.repl-prompt');
+    if (!field || !send) return;
+    field.placeholder = question ? 'Type your answer and press Enter' : 'Python expression — Enter to run';
+    field.setAttribute('aria-label', question ? 'Program input' : 'Python expression');
+    field.maxLength = question ? 2000 : 524288;
+    send.textContent = question ? 'Send' : 'Run';
+    send.title = question ? 'Send answer to Python' : 'Evaluate expression';
+    if (prefix) prefix.textContent = question ? 'input ›' : '>>>';
+    if (stop) stop.hidden = !question;
+    if (question) field.focus();
+  }
+
+  function reply(line) {
+    var id = waiting.daoInput;
+    return execute(function () {
+      return SBX.api.evalCode('# dao:stdin ' + JSON.stringify({id: id, line: line}));
+    });
+  }
 
   function storeState() {
     if (SBX.store && typeof SBX.store.get === 'function') {
@@ -42,34 +67,23 @@
     return document.getElementById('btn-run');
   }
 
-  function acquireBusy() {
+  function syncRunButton() {
     var btn = runButton();
-    if (btn) {
-      btn.dataset.sbxPrevDisabled = btn.disabled ? '1' : '0';
-      btn.disabled = true;
-    }
-    busy = true;
-  }
-
-  function releaseBusy() {
-    busy = false;
-    var btn = runButton();
-    if (!btn) return;
-    var wasDisabled = btn.dataset.sbxPrevDisabled === '1';
-    delete btn.dataset.sbxPrevDisabled;
-    // Stay disabled if it was already disabled (e.g. read-only mode or a
-    // reclaimed lease disabled it before we started).
-    btn.disabled = wasDisabled || storeState().readOnly === true;
+    var state = storeState();
+    if (btn) btn.disabled = busy || !!state.readOnly || state.activeFile === 'requirements.txt' ||
+      String((state.lease || {}).state).replace(/^:/, '') === 'reclaimed';
   }
 
   // Refresh the functions outline after a successful eval: new `def`s in the
   // run file only show up once the server re-scans the sandbox files.
   async function refreshOutline() {
     try {
-      if (SBX.api && typeof SBX.api.functions === 'function'
+      if (SBX.api && typeof SBX.api.getSession === 'function'
           && SBX.store && typeof SBX.store.set === 'function') {
-        var r = await SBX.api.functions();
-        if (r && Array.isArray(r.functions)) SBX.store.set({ functions: r.functions });
+        var snapshot = await SBX.api.getSession();
+        var session = snapshot.session || snapshot;
+        if (session.sandbox) SBX.store.set({ sandbox: session.sandbox });
+        if (Array.isArray(session.functions)) SBX.store.set({ functions: session.functions });
       }
     } catch (_) { /* outline is a nicety; never fail a run over it */ }
   }
@@ -81,12 +95,22 @@
       append('already running…', 'info');
       return null;
     }
-    acquireBusy();
+    busy = true;
+    if (SBX.tk) SBX.tk.dispose();
+    inputMode(null);
     setStatus('running');
     try {
       var result = await fn();
       setStatus(result && result.status === 'ok' ? 'idle' : 'error');
-      printResult(result);
+      if (result && result.status === 'ok' && result.value && result.value.daoGui && SBX.tk) {
+        SBX.tk.show(result);
+      } else if (result && result.status === 'ok' && result.value && result.value.daoInput) {
+        (result.output || []).forEach(function (line) { append(line, 'out'); });
+        append(result.value.prompt || 'Waiting for input…', 'info');
+        inputMode(result.value);
+      } else {
+        printResult(result);
+      }
       if (result && result.status === 'ok') refreshOutline();
       return result;
     } catch (err) {
@@ -94,13 +118,18 @@
       append(errMessage(err), 'error');
       return null;
     } finally {
-      releaseBusy();
+      busy = false;
+      syncRunButton();
     }
   }
 
   async function runActiveFile() {
     var state = storeState();
     var activeFile = state.activeFile;
+    if (activeFile === 'requirements.txt') {
+      append('Select a Python file to run. Packages install automatically on Run.', 'info');
+      return null;
+    }
     if (!activeFile) {
       append('No file selected to run', 'error');
       return null;
@@ -116,6 +145,7 @@
 
   async function runRepl(code) {
     var source = code === undefined || code === null ? '' : String(code);
+    if (waiting) return reply(source);
     if (!source.trim()) return null;
     if (!SBX.api || typeof SBX.api.evalCode !== 'function') {
       append('SBX.api.evalCode is not available', 'error');
@@ -129,6 +159,19 @@
   function init() {
     if (wired) return;
     wired = true;
+    var send = document.getElementById('btn-repl');
+    if (send) {
+      var stop = document.createElement('button');
+      stop.id = 'btn-stop-input';
+      stop.className = 'btn small';
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.hidden = true;
+      stop.addEventListener('click', function () { if (waiting && !busy) reply(null); });
+      send.parentNode.appendChild(stop);
+    }
+    if (SBX.store && SBX.store.on) SBX.store.on(syncRunButton);
+    syncRunButton();
 
     var btn = runButton();
     if (btn) {
@@ -148,6 +191,8 @@
   SBX.runner = {
     init: init,
     runActiveFile: runActiveFile,
+    awaitingInput: function () { return !!waiting; },
+    busy: function () { return busy; },
     runRepl: runRepl
   };
 })();

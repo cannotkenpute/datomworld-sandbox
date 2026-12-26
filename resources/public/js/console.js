@@ -169,7 +169,9 @@
     if (!input) return;
     var raw = input.value;
     var code = raw === null || raw === undefined ? '' : String(raw);
-    if (!code.trim()) return;
+    if (SBX.runner && SBX.runner.busy && SBX.runner.busy()) return;
+    var answering = SBX.runner && SBX.runner.awaitingInput && SBX.runner.awaitingInput();
+    if (!answering && !code.trim()) return;
 
     if (typeof replHandler !== 'function') {
       append('REPL handler not bound (call SBX.console.bindRepl(fn))', 'error');
@@ -177,7 +179,7 @@
     }
 
     // Echo, then clear the field so it is ready even if the handler throws.
-    append('▶ repl ' + code, 'input');
+    append((answering ? '› ' : '▶ repl ') + code, 'input');
     input.value = '';
     if (typeof input.focus === 'function') input.focus();
 

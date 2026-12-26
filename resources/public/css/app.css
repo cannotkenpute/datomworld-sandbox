@@ -592,6 +592,8 @@ a { color: var(--accent-2); }
   overflow: hidden;
 }
 
+#package-help { margin: 0; padding: 8px 14px; font-size: 13px; line-height: 1.5; border-bottom: 1px solid var(--border); }
+
 #tabs {
   display: flex;
   align-items: stretch;
@@ -923,11 +925,16 @@ a { color: var(--accent-2); }
 #repl-input:disabled { color: #a39a94; cursor: not-allowed; }
 #btn-repl { flex: 0 0 auto; }
 #repl-input + #btn-repl { margin-left: 0; }
+#btn-stop-input[hidden] { display: none; }
 
 /* generic inputs (modals, forms) */
 input[type="text"], input[type="search"], input[type="url"], input[type="number"], select, textarea {
   font-family: var(--sans);
 }
+#session-dialog { padding: 0; border: 0; border-radius: var(--radius); width: min(420px, 94vw); }
+#session-dialog::backdrop { background: rgba(30,24,22,.32); }
+#session-form label { align-items: stretch; }
+.modal-card input[type="number"],
 .modal-card input[type="text"],
 .modal-card input[type="search"],
 .modal-card input[type="url"],
@@ -943,6 +950,7 @@ input[type="text"], input[type="search"], input[type="url"], input[type="number"
   font-size: 12.5px;
   outline: none;
 }
+.modal-card input[type="number"]:focus,
 .modal-card input[type="text"]:focus,
 .modal-card select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(255, 60, 0, 0.18); }
 .modal-card input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; }
@@ -977,6 +985,13 @@ input[type="text"], input[type="search"], input[type="url"], input[type="number"
 #status-text[data-state="running"], #status-text.running { color: var(--accent-2); }
 #status-text[data-state="error"], #status-text.error { color: var(--err); }
 #status-text[data-state="ok"], #status-text.ready { color: var(--ok); }
+#inline-ai {
+  margin-left:auto; padding:2px 6px; font:inherit; line-height:1.3; color:var(--muted);
+  background:none; border:0; border-radius:4px; white-space:nowrap; cursor:pointer;
+}
+#inline-ai[aria-pressed=true] {color:var(--accent-2)}
+#inline-ai:hover {background:var(--border)}
+.sbx-editor-highlight .inline-ghost {color:var(--muted);opacity:.75;font-style:italic}
 #status-right {
   flex: 0 1 auto;
   min-width: 0;
@@ -1291,3 +1306,16 @@ body.reclaimed #console-panel,
 
 /* tabular numerals where numbers tick (lease countdown, timing, status) */
 #lease-badge, #statusbar, #console-output, #session-status { font-variant-numeric: tabular-nums; }
+/* Private Tk display. Keep its aspect ratio so pointer coordinates stay exact. */
+.tk-panel { position:fixed; z-index:120; top:11vh; right:3vw; width:min(74vw,900px, calc((100vh - 120px) * 1.579)); background:#303641; border:1px solid #464e5d; border-radius:12px; overflow:hidden; box-shadow:0 20px 70px #10152255; }
+.tk-panel header { display:flex;align-items:center; gap:9px; padding:0 6px 0 14px; height:38px; color:#fafafa; background:#202530; cursor:move; user-select:none; touch-action:none; font-size:13px; }
+.tk-panel header span { flex:1; min-width:0; font:12px var(--mono);color:#c1c9d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.tk-panel button { color:inherit; background:none; border:0; border-radius:5px; font-size:19px; width:28px; height:28px; cursor:pointer; }
+.tk-panel button:hover { background:#404655; }
+.tk-panel button:last-child:hover { background:#b13336; }
+.tk-panel img { width:100%; display:block; aspect-ratio:900/570; touch-action:none; outline:none; }
+.tk-panel:focus-within { border-color:#8195bb; }
+.tk-panel.tk-large { width:min(98vw,calc((100vh - 52px) * 1.579)); top:50%!important;left:50%!important;transform:translate(-50%,-50%); }
+.tk-panel.tk-small {width:min(300px,96vw);top:auto!important;left:auto!important;bottom:35px;right:12px!important;}
+.tk-panel.tk-small img {display:none;}
+@media (max-width:700px) { .tk-panel { width:96vw;right:2vw; } }

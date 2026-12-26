@@ -145,6 +145,8 @@
     }
     if (parts.length === 0) { parts.push('sandbox'); }
 
+    badge.title = parts.join(' · ');
+    if (sb.pythonActive) parts = ['CPython', sb.cpuCores + ' CPU', sb.storageMb + ' MiB disk'];
     var text = parts.join(' · ');
     if (badge.textContent !== text) { badge.textContent = text; }
     if (badge.setAttribute) {
