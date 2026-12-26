@@ -303,6 +303,30 @@
         (is (= "error" (:status r)))))))
 
 ;; ---------------------------------------------------------------------------
+;; completion provider config + SSRF allowlist
+
+(deftest completion-config-allowlist
+  (let [[st id bearer] (fresh-session {:name "Config"})]
+    (testing "provider must be known"
+      (let [[_ r] (svc/op-config-set st id bearer "gpt" nil "k" "m")]
+        (is (= "error" (:status r)))))
+    (testing "base-url host outside the allowlist is rejected"
+      (doseq [url ["http://169.254.169.254/latest" "http://internal.corp:8080"
+                   "https://evil.example.com/v1" "ftp://api.openai.com/v1"]]
+        (let [[_ r] (svc/op-config-set st id bearer "openai" url "k" "m")]
+          (is (= "error" (:status r)) (str "url " url))
+          (is (str/includes? (:error r) "not allowed") (str "url " url)))))
+    (testing "default or provider-host base-url is accepted"
+      (let [[_ r] (svc/op-config-set st id bearer "openai" "https://api.openai.com/v1" "k" "m")]
+        (is (= "ok" (:status r)))
+        (is (= "openai" (:provider (:config (:data r))))))
+      (let [[_ r] (svc/op-config-set st id bearer "openai" nil "k" "m")]
+        (is (= "ok" (:status r)))))
+    (testing "loopback base-url is accepted for ollama"
+      (let [[_ r] (svc/op-config-set st id bearer "ollama" "http://127.0.0.1:11434" nil nil)]
+        (is (= "ok" (:status r)))))))
+
+;; ---------------------------------------------------------------------------
 ;; auth / caps enforcement per op
 
 (deftest caps-enforcement

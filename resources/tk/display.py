@@ -47,7 +47,6 @@ KEYS={'Enter':'Return','Backspace':'BackSpace','Control':'Control_L','Shift':'Sh
       'ArrowDown':'Down','ArrowUp':'Up','PageUp':'Prior','PageDown':'Next'}
 
 
-DEBUG=[]
 def inject(d,events):
     for e in events[:128]:
         kind=e[0]
@@ -57,7 +56,6 @@ def inject(d,events):
             if not sym:
                 continue
             code=d.keysym_to_keycode(sym)
-            DEBUG.append(str((sym,code,d.get_input_focus().focus)))
             if code:
                 xtest.fake_input(d,X.KeyPress if e[2] else X.KeyRelease,code)
         elif kind in ('move','down','up'):
@@ -111,7 +109,7 @@ def main():
         del output[:len(data)]
         snap=None if done else frame(d)
         print(json.dumps(dict(done=done,failed=bool(proc.returncode),
-            output=DEBUG+data.decode('utf8','replace').splitlines(),frame=snap if snap!=prev else None)),flush=True)
+            output=data.decode('utf8','replace').splitlines(),frame=snap if snap!=prev else None)),flush=True)
         if done:
             break
         prev=snap

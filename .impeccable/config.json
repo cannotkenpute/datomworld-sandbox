@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "resources/public/css/app.css"
+        ],
+        "createdAt": "2026-12-26T20:20:57.573Z",
+        "reason": "Replit-current warm-paper ground #faf7f2, user-confirmed direction (PRODUCT.md §Brand Commitments / DESIGN.md)"
+      }
+    ]
+  }
+}

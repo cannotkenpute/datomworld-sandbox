@@ -83,6 +83,26 @@
     el.scrollTop = 0;
   }
 
+  /* Render a pygame frame (base64 PNG) returned with an eval/run result. */
+  function appendFrame(b64) {
+    var el = outputEl();
+    if (!el || !b64) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'line frame';
+    var img = document.createElement('img');
+    img.src = 'data:image/png;base64,' + b64;
+    img.alt = 'pygame frame';
+    img.style.maxWidth = '100%';
+    img.style.maxHeight = '360px';
+    img.style.imageRendering = 'pixelated';
+    img.style.border = '1px solid var(--border)';
+    img.style.borderRadius = '6px';
+    wrap.appendChild(img);
+    el.appendChild(wrap);
+    trim(el);
+    scrollToBottom(el);
+  }
+
   /* Pick the text to show on the `result` line; null means "no result line".
    * Prefers the backend's valueText and falls back to stringifying `value`. */
   function resultValueText(result) {
@@ -137,6 +157,10 @@
       }
     } else if (typeof output === 'string' && output.length > 0) {
       append(output.replace(/\r?\n$/, ''), 'out');
+    }
+
+    if (result.frame) {
+      appendFrame(result.frame);
     }
 
     var isError = result.status === 'error' || result.status === 'timeout' ||

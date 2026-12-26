@@ -309,6 +309,9 @@
           (re-find #"(?i)no such|not found|not_found|unknown session|unknown file" msg))
       :not-found
 
+      (contains? #{"conflict"} code)
+      :conflict
+
       :else :other)))
 
 (defn- error-response
@@ -324,6 +327,7 @@
                                    (re-find #"(?i)session" m) "no such session"
                                    (str/blank? m) "not found"
                                    :else m)))
+      :conflict (err-response 409 "conflict" (str (or (:error res) "conflict")))
       (err-response 400 "bad_request" (if (str/blank? (str (or (:error res) "")))
                                         "request failed"
                                         (str (:error res)))))))
@@ -553,6 +557,32 @@
                   (json-response 200 {"status" "ok"
                                       "path" (or (:path d) fpath)})))))))
 
+(defn- op-delete-file [state-atom sid fpath token]
+  (if-not (valid-file-path? fpath)
+    (err-response 400 "bad_request" "invalid path")
+    (let [res (service-call state-atom 'op-delete-file [sid fpath token])]
+      (cond
+        (= res ::unavailable) (unavailable)
+        (error-result? res) (error-response res)
+        :else (json-response 200 {"status" "ok" "deleted" true "path" fpath})))))
+
+(defn- op-rename-file [state-atom sid fpath token req]
+  (let [{:keys [body error]} (json-body req)
+        to (or (:to body) (:newPath body) (:path body))]
+    (cond
+      error (err-response 400 "bad_request" error)
+      (not (valid-file-path? fpath)) (err-response 400 "bad_request" "invalid path")
+      (not (valid-file-path? to)) (err-response 400 "bad_request" "invalid path")
+      (not (string? to)) (err-response 400 "bad_request" "missing to")
+      :else
+      (let [res (service-call state-atom 'op-rename-file [sid fpath to token])]
+        (cond
+          (= res ::unavailable) (unavailable)
+          (error-result? res) (error-response res)
+          :else (let [d (res-data res)]
+                  (json-response 200 {"status" "ok"
+                                      "path" (or (:path d) to)})))))))
+
 (defn- op-get-file [state-atom sid fpath token]
   (if-not (valid-file-path? fpath)
     (err-response 400 "bad_request" "invalid path")
@@ -594,6 +624,7 @@
                                                               (if (string? v) v (pr-str v))))
                                             "output" (vec (or (:output d) []))
                                             "error" (:error d)
+                                            "frame" (:frame d)
                                             "ms" (or (:ms d) 0)})))
     :else
     (let [d (if (map? (:data res)) (:data res) res)
@@ -608,6 +639,7 @@
                                         (if (string? v) v (pr-str v))))
                       "output" (vec (or (:output d) []))
                       "error" (:error d)
+                      "frame" (:frame d)
                       "ms" (or (:ms d) 0)}))))
 
 (defn- op-complete [state-atom sid token req]
@@ -621,8 +653,30 @@
       (or error (not (string? prefix)) (not (string? suffix))
           (> (count prefix) 3000) (> (count suffix) 800))
       (err-response 400 "bad_request" "Invalid completion context")
-      :else (try (json-response {"completion" (completion/suggest prefix suffix)})
-                 (catch Exception _ (err-response 503 "unavailable" "Local Ollama unavailable"))))))
+      :else (try (let [cfg ((svc 'completion-config-for) @state-atom sid)]
+                   (json-response {"completion" (completion/suggest-with prefix suffix (or cfg {}))}))
+                 (catch Exception _ (err-response 503 "unavailable" "Completion provider unavailable"))))))
+
+(defn- op-config-get [state-atom sid token]
+  (let [res (service-call state-atom 'op-config-get [sid token])]
+    (cond
+      (= res ::unavailable) (unavailable)
+      (error-result? res) (error-response res)
+      :else (json-response 200 {"status" "ok" "config" (or (:config (res-data res)) (:config res))}))))
+
+(defn- op-config-set [state-atom sid token req]
+  (let [{:keys [body error]} (json-body req)
+        {:keys [provider baseUrl apiKey model]} body]
+    (cond
+      error (err-response 400 "bad_request" error)
+      (not (string? provider)) (err-response 400 "bad_request" "missing provider")
+      :else (let [res (service-call state-atom 'op-config-set
+                                    [sid token provider baseUrl apiKey model])]
+              (cond
+                (= res ::unavailable) (unavailable)
+                (error-result? res) (error-response res)
+                :else (json-response 200 {"status" "ok"
+                                          "config" (or (:config (res-data res)) (:config res))}))))))
 
 (defn- op-eval [state-atom sid token req]
   (let [{:keys [body error]} (json-body req)]
@@ -832,6 +886,15 @@
            (= sid ""))
       (not-found)
 
+      (and (= "sessions" (first parts)) (>= (count parts) 4)
+           (= "files" (nth parts 2))
+           (= "rename" (last parts))
+           (= method :post))
+      (let [fpath (str/join "/" (subvec parts 3 (dec (count parts))))]
+        (if (str/blank? fpath)
+          (err-response 400 "bad_request" "invalid path")
+          (op-rename-file state-atom sid fpath token req)))
+
       (and (= "sessions" (first parts)) (>= (count parts) 3)
            (= "files" (nth parts 2)))
       (let [fpath (str/join "/" (subvec parts 3))]
@@ -840,6 +903,9 @@
                             (not-found)
                             (op-get-file state-atom sid fpath token))
           (= method :put) (op-put-file state-atom sid fpath token req)
+          (= method :delete) (if (str/blank? fpath)
+                               (not-found)
+                               (op-delete-file state-atom sid fpath token))
           :else (method-not-allowed)))
 
       (and (= "sessions" (first parts)) (= 2 (count parts)))
@@ -853,6 +919,12 @@
         (cond
           (= action "complete")
           (if (= method :post) (op-complete state-atom sid token req) (method-not-allowed))
+
+          (= action "config")
+          (cond
+            (= method :get) (op-config-get state-atom sid token)
+            (= method :post) (op-config-set state-atom sid token req)
+            :else (method-not-allowed))
 
           (= action "eval")
           (if (= method :post) (op-eval state-atom sid token req) (method-not-allowed))

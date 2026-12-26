@@ -183,6 +183,17 @@
     return raw('GET', fileUrl(path));
   }
 
+  async function deleteFile(path) {
+    return raw('DELETE', fileUrl(path));
+  }
+
+  async function renameFile(path, newPath) {
+    if (newPath === undefined || newPath === null || newPath === '') {
+      throw new Error('New file path required');
+    }
+    return raw('POST', fileUrl(path) + '/rename', { to: String(newPath) });
+  }
+
   async function evalCode(code) {
     return raw('POST', sessionUrl('/eval'), { code: (code === undefined || code === null) ? '' : String(code) });
   }
@@ -231,6 +242,36 @@
     return raw('GET', sessionUrl('/output'));
   }
 
+  async function getConfig() {
+    return raw('GET', sessionUrl('/config'));
+  }
+
+  async function setConfig(config) {
+    return raw('POST', sessionUrl('/config'), {
+      provider: config && config.provider,
+      baseUrl: config && config.baseUrl,
+      apiKey: config && config.apiKey,
+      model: config && config.model
+    });
+  }
+
+  // Environment variables live in the workspace ".env" file (KEY=value lines)
+  // and are applied to the CPython runtime as os.environ.
+  async function getEnv() {
+    var res;
+    try {
+      res = await getFile('.env');
+    } catch (e) {
+      if (e && (e.status === 404 || e.code === 'not_found')) return { source: '' };
+      throw e;
+    }
+    return { source: (res && (res.source !== undefined ? res.source : '')) || '' };
+  }
+
+  async function setEnv(source) {
+    return putFile('.env', (source === undefined || source === null) ? '' : String(source));
+  }
+
   SBX.api = {
     setSession: setSession,
     setToken: setToken,
@@ -240,10 +281,16 @@
     deleteSession: deleteSession,
     putFile: putFile,
     getFile: getFile,
+    deleteFile: deleteFile,
+    renameFile: renameFile,
     evalCode: evalCode,
     complete: function (prefix, suffix) {
       return raw('POST', sessionUrl('/complete'), {prefix: prefix, suffix: suffix});
     },
+    getConfig: getConfig,
+    setConfig: setConfig,
+    getEnv: getEnv,
+    setEnv: setEnv,
     runFile: runFile,
     snapshot: snapshot,
     listSnapshots: listSnapshots,

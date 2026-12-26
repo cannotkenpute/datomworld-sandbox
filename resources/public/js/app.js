@@ -659,6 +659,7 @@
     callInit('snapshots');
     callInit('share');
     callInit('lease');
+    callInit('settings');
 
     renderOutline(functions);
     lastOutlineRef = functions;

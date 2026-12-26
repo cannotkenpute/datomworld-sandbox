@@ -167,12 +167,13 @@
   [res]
   (let [ok? (= :ok (:status res))
         value (when ok? (:value res))]
-    {:status (if ok? "ok" "error")
-     :value value
-     :valueText (when ok? (value-text value))
-     :output (vec (or (:output res) []))
-     :error (when-not ok? (or (:error res) "eval error"))
-     :ms (long (or (:ms res) 0))}))
+    (cond-> {:status (if ok? "ok" "error")
+             :value value
+             :valueText (when ok? (value-text value))
+             :output (vec (or (:output res) []))
+             :error (when-not ok? (or (:error res) "eval error"))
+             :ms (long (or (:ms res) 0))}
+      (:frame res) (assoc :frame (:frame res)))))
 
 (defn- compile-error-text
   "Readable message for a pyfront/compile-script failure; prefixes the line
@@ -340,6 +341,7 @@
                :last-touch now
                :status "open"
                :last-result nil
+               :config {:provider :ollama :base-url nil :api-key nil :model nil}
                :eval-output []}]
         [(-> state
              (assoc :seq seq')
@@ -401,6 +403,99 @@
     (if error
       [state error]
       [state (ok {:functions (vec (rt/functions (:sandbox s)))})])))
+
+(def ^:private providers #{:ollama :openai :anthropic})
+
+(def ^:private default-allowed-hosts
+  "Hosts a completion endpoint may target. Ollama defaults to loopback; the
+   cloud providers default to their own API host."
+  {:ollama #{"127.0.0.1" "localhost" "::1"}
+   :openai #{"api.openai.com"}
+   :anthropic #{"api.anthropic.com"}})
+
+(defn- allowed-completion-hosts
+  "Per-provider set of hostnames a completion base-url may resolve to. The
+   server administrator can extend a provider's set with the
+   DAO_COMPLETION_ALLOW_<PROVIDER> environment variable (comma-separated
+   hostnames, matched case-insensitively)."
+  [provider]
+  (let [defaults (get default-allowed-hosts provider #{})
+        extra (->> (str/split (or (System/getenv (str "DAO_COMPLETION_ALLOW_"
+                                                     (str/upper-case (name provider)))) "")
+                             #",")
+                   (remove str/blank?)
+                   (map str/trim)
+                   (map str/lower-case))]
+    (into (set (map str/lower-case defaults)) extra)))
+
+(defn- base-url-allowed?
+  "True when `base-url` is blank (use the provider default) or an http(s) URL
+   whose host is in the provider's allowlist. Prevents SSRF to arbitrary hosts."
+  [provider base-url]
+  (let [raw (str base-url)]
+    (if (str/blank? raw)
+      true
+      (try
+        (let [u (java.net.URI. raw)
+              scheme (some-> (.getScheme u) str/lower-case)
+              host (some-> (.getHost u) str/lower-case)]
+          (and (contains? #{"http" "https"} scheme)
+               (some? host)
+               (contains? (allowed-completion-hosts provider) host)))
+        (catch Exception _ false)))))
+
+(defn- completion-config-public
+  "The session's completion config without the secret api key."
+  [s]
+  (let [{:keys [provider base-url model]} (or (:config s) {})]
+    {:provider (name (or provider :ollama))
+     :baseUrl base-url
+     :model model}))
+
+(defn op-config-get
+  "Completion provider config (never the api key). Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      [state (ok {:config (completion-config-public s)})])))
+
+(defn op-config-set
+  "Set the completion provider for this session: provider ∈ ollama|openai|
+   anthropic, optional base-url (self-provided endpoint), api-key and model.
+   The key is held in memory only and never returned. Cap: :sandbox/write."
+  [state id bearer provider base-url api-key model]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/write now)
+        p (some-> provider str str/lower-case keyword)
+        existing-key (get-in s [:config :api-key])
+        merged-key (if (str/blank? (str api-key)) existing-key api-key)]
+    (cond
+      error [state error]
+      (not (contains? providers p))
+      [state (err (str "provider must be one of ollama, openai, anthropic; got " provider))]
+      (not (base-url-allowed? p base-url))
+      [state (err (str "base-url host is not allowed for " (name p) "; see DAO_COMPLETION_ALLOW_" (str/upper-case (name p))))]
+      (and (#{:openai :anthropic} p) (str/blank? (str merged-key)))
+      [state (err (str p " requires an api key"))]
+      :else
+      (let [s' (assoc s :config {:provider p
+                                 :base-url (when (seq (str base-url)) (str base-url))
+                                 :api-key merged-key
+                                 :model (when (seq (str model)) (str model))})]
+        [(assoc-in state [:sessions id] s')
+         (ok {:config (completion-config-public s')})]))))
+
+(defn completion-config
+  "Resolve the session's completion config (for the /complete route)."
+  [session]
+  (or (:config session) {:provider :ollama :base-url nil :api-key nil :model nil}))
+
+(defn completion-config-for
+  "Completion config of session `id` (already-authenticated helper for routes)."
+  [state id]
+  (completion-config (get-in state [:sessions id])))
 
 (defn op-snapshots
   "Snapshots recorded in the sandbox fact log: [{:hash :at :size}], oldest
@@ -474,6 +569,58 @@
               [(assoc-in state [:sessions id]
                          (assoc session :sandbox sbx' :last-touch now))
                (ok {:path p})])))))))
+
+(defn op-delete-file
+  "Delete a file from the session. Cap: :sandbox/write."
+  [state id path bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/write now)
+        p (some-> path str)]
+    (cond
+      error [state error]
+      (or (nil? p) (str/blank? p)) [state (err "path required")]
+      (or (str/includes? p "..") (str/starts-with? p "/")) [state (err "invalid path")]
+      :else
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (let [sbx' (try (rt/delete-file (:sandbox session) p)
+                          (catch Throwable t {:delete-file-error t}))]
+            (if (:delete-file-error sbx')
+              [state (err (str "could not delete file: "
+                               (or (ex-message (:delete-file-error sbx')) "error")))]
+              [(assoc-in state [:sessions id]
+                         (assoc session :sandbox sbx' :last-touch now))
+               (ok {:path p})])))))))
+
+(defn op-rename-file
+  "Rename a file path -> new-path. Cap: :sandbox/write."
+  [state id path new-path bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/write now)
+        p (some-> path str)
+        np (some-> new-path str)]
+    (cond
+      error [state error]
+      (or (nil? p) (str/blank? p)) [state (err "path required")]
+      (or (nil? np) (str/blank? np)) [state (err "new path required")]
+      (or (str/includes? p "..") (str/starts-with? p "/")
+          (str/includes? np "..") (str/starts-with? np "/"))
+      [state (err "invalid path")]
+      (and (not= p np) (contains? (:sandbox/files (:sandbox s)) np))
+      [state (err "a file with that name already exists" "conflict")]
+      :else
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (let [sbx' (try (rt/rename-file (:sandbox session) p np)
+                          (catch Throwable t {:rename-file-error t}))]
+            (if (:rename-file-error sbx')
+              [state (err (str "could not rename file: "
+                               (or (ex-message (:rename-file-error sbx')) "error")))]
+              [(assoc-in state [:sessions id]
+                         (assoc session :sandbox sbx' :last-touch now))
+               (ok {:path np})])))))))
 
 (defn op-snapshot
   "Snapshot the sandbox manifest. Cap: :sandbox/snapshot. Data {:hash :size}."

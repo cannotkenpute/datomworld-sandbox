@@ -189,11 +189,18 @@ def supervise(name,payload,listener,client):
 
 GUI_PREFIX = '# dao:gui '
 GUI_IMAGE = 'dao-python-tk:3.12'
+PGAME_IMAGE = 'dao-python-pygame:3.12'
 
 
 def uses_tk(payload):
     sources = [payload['code']] + [v for k,v in payload['files'].items() if k.endswith('.py')]
     return any(re.search(r'(?m)^\s*(?:from\s+tkinter\b|import\s+[^#\n;]*\btkinter\b)',src)
+               for src in sources)
+
+
+def uses_pygame(payload):
+    sources = [payload['code']] + [v for k,v in payload['files'].items() if k.endswith('.py')]
+    return any(re.search(r'(?m)^\s*(?:from\s+pygame\b|import\s+pygame\b)', src)
                for src in sources)
 
 
@@ -273,6 +280,45 @@ def supervise_gui(name,payload,listener,client):
             send(client,result)
 
 
+def run_pygame(name, payload, listener, client):
+    """One-shot headless Pygame run: SDL dummy driver, a final screenshot of the
+    display surface is returned as a base64 PNG in the result's `frame`."""
+    try:
+        payload = dict(payload, gui=False, pg=True)
+        cmd = ['docker','exec','-i','-u','65534:65534','-w','/work',name,
+               'python','-I','-u','-c',(ROOT/'pygame/display.py').read_text()]
+        proc = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)
+        proc.stdin.write(json.dumps(payload).encode()+b'\n')
+        proc.stdin.flush()
+        proc.stdin.close()
+        out = proc.stdout.read(1048576)
+        proc.wait(timeout=30)
+        lines = out.decode(errors='replace').strip().splitlines()
+        result = None
+        for line in reversed(lines):
+            line = line.strip()
+            if line.startswith('{'):
+                try:
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict) and 'status' in parsed:
+                        result = parsed
+                        break
+                except ValueError:
+                    pass
+        if result is None:
+            result = dict(status='error', error=(out.decode(errors='replace')[-2000:] or 'pygame runtime error'))
+    except Exception as exc:
+        result = dict(status='error', error='pygame: '+str(exc))
+    finally:
+        listener.close()
+        try:
+            terminate_jobs(name)
+        except Exception:
+            remove(name)
+        if client.fileno()!=-1:
+            send(client, result)
+
+
 def execute(name, payload):
     # The short HTTP request ends at each prompt. A separate controller holds
     # the same Docker exec pipes, so no replay of RNG, file writes or imports.
@@ -287,7 +333,8 @@ def execute(name, payload):
                 with open(os.devnull,'r+b') as null:
                     for fd in (0,1,2):
                         os.dup2(null.fileno(),fd)
-                fn = supervise_gui if uses_tk(payload) else supervise
+                fn = (supervise_gui if uses_tk(payload)
+                      else (run_pygame if uses_pygame(payload) else supervise))
                 fn(name,payload,listener,remote)
             finally:
                 os._exit(0)
@@ -342,19 +389,28 @@ def main(req):
     try:
         payload = {k:req[k] for k in ('files','code','path')}
         if not req['active']:
-            has_tk = sp.run(['docker','image','inspect',GUI_IMAGE],capture_output=True,timeout=5).returncode==0
-            if uses_tk(payload) and not has_tk:
-                raise ValueError('Build the Tk image first: docker build -t dao-python-tk:3.12 resources/tk')
+            need_tk = uses_tk(payload)
+            need_pg = (not need_tk) and uses_pygame(payload)
+            image = IMAGE
+            if need_tk:
+                if sp.run(['docker','image','inspect',GUI_IMAGE],capture_output=True,timeout=5).returncode!=0:
+                    raise ValueError('Build the Tk image first: docker build -t dao-python-tk:3.12 resources/tk')
+                image = GUI_IMAGE
+            elif need_pg:
+                if sp.run(['docker','image','inspect',PGAME_IMAGE],capture_output=True,timeout=5).returncode!=0:
+                    raise ValueError('Build the Pygame image first: docker build -t dao-python-pygame:3.12 resources/pygame')
+                image = PGAME_IMAGE
             run(BASE + ['-d','--init','--tmpfs=/tmp:size=8m,mode=1777','--name',name,'--network=none','--user=65532:65532',
                 '--cpus='+str(cpus),'--cpuset-cpus='+','.join(map(str,sorted(os.sched_getaffinity(0))[:cpus])),
                 '--tmpfs=/work:uid=65534,mode=0700,size=%dm'%mb,
                 '--tmpfs=/deps:uid=65533,mode=0755,size=384m,exec',
                 '-w','/','-e','HOME=/work','-e','TMPDIR=/work','-e','OPENBLAS_NUM_THREADS='+str(cpus),
-                GUI_IMAGE if has_tk else IMAGE,'sleep','86400'])
-        elif uses_tk(payload):
+                image,'sleep','86400'])
+        elif uses_tk(payload) or uses_pygame(payload):
             image=run(['docker','inspect','--format','{{.Config.Image}}',name]).decode().strip()
-            if image != GUI_IMAGE:
-                return dict(status='error',error='This session predates Tk support. Copy the script into a New session.',
+            need = GUI_IMAGE if uses_tk(payload) else PGAME_IMAGE
+            if image != need:
+                return dict(status='error',error='This session predates graphics support. Copy the script into a New session.',
                             active=True,packages=req.get('packages'))
         args = ['docker','exec','-i','-u','65534:65534',name,'python','-I','-c',(ROOT/'resolve.py').read_text()]
         try:

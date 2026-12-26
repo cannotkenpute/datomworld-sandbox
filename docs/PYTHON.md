@@ -4,6 +4,8 @@ Start the service from this checkout on Linux. Install Docker, make it accessibl
 
 ```sh
 docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+# Optional for GUI programs:
+docker build -t dao-python-tk:3.12 resources/tk
 clojure -M:web 8193
 ```
 
@@ -11,7 +13,7 @@ The default listener is loopback only. Keep it local: the app has development au
 
 ## Run
 
-Select **New session** for CPU and storage options. Run a file with `import`, `from … import`, `open()` or `__import__()` to switch from Yin to CPython. The detection is syntactic; create even an empty `requirements.txt` to force CPython. This path applies to web Run and Eval only, not the standalone Yang compiler or CLI. Each run starts a fresh interpreter; variables do not carry across runs. Import a sibling `.py` file to reuse code. CPython execution is not recorded in Yin replay manifests.
+Select **New session** for CPU and storage options. All web Run and Eval requests use CPython, including scripts without imports or a manifest. This path applies to web Run and Eval only, not the standalone Yang compiler or CLI. Each run starts a fresh interpreter; variables do not carry across runs. Import a sibling `.py` file to reuse code. CPython execution is not recorded in Yin replay manifests.
 
 Without a manifest the offline resolver scans imports in editor Python files. Mappings include requests, numpy, pandas, colorama, PIL → Pillow, yaml → PyYAML and sklearn → scikit-learn. Unknown module names are never automatically sent to PyPI. See `resources/resolve.py` for the list.
 
@@ -28,6 +30,10 @@ print(humanize.intcomma(123456))
 ```
 
 Only compatible PyPI wheels are supported. No pip flags, URLs, source builds, extras, markers or nested manifests. A disposable networked installer receives distribution names and constraints, not editor files. It streams installed files into a separate 384 MiB package area. The dependency list is reused until changed; changes rebuild it. Only install trusted packages. Guest code has no outbound network, even when a package such as requests is installed.
+
+## Tkinter
+
+Build the optional image above before starting a fresh session. Use `import tkinter as tk` or `from tkinter import ...` and call `root.mainloop()`. The IDE opens a movable viewer with mouse and keyboard input. It streams a private 900 × 570 Xvfb display, never the host desktop. Use the outer × to stop. Tk programs can run for up to ten minutes and stop after 60 seconds without viewer requests. Use Entry or simpledialog instead of console input() in Tk programs.
 
 ## Interactive programs
 

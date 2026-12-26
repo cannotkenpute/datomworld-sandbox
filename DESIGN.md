@@ -33,8 +33,9 @@ No gradients, no glow, no coloured halos. Focus ring: 2px `--accent` with 2px of
 
 ## Type
 
-- **UI / headings:** `Geist` (self-hosted variable font, `resources/public/fonts/geist-*.woff2`)
-  — stands in for ABC Diatype Plus; fallback `ui-sans-serif, system-ui`.
+- **UI / headings:** `Schibsted Grotesk` (self-hosted variable font,
+  `resources/public/fonts/schibsted-grotesk-*.woff2`) — a neo-grotesque with real personality
+  (distinctive `a`/`g`/`y`) standing in for ABC Diatype Plus; fallback `ui-sans-serif, system-ui`.
 - **Code / data:** `Fragment Mono` (self-hosted, 400) — a neo-grotesque mono standing in for Paper
   Mono, with `Geist Mono` as fallback. Chosen over the flagged default `Geist Mono` for the code
   face (impeccable detect: overused-font); Geist stays the UI face.

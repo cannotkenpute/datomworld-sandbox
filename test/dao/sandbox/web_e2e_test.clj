@@ -365,3 +365,49 @@
             (testing "stop! shuts the server down"
               (is (do (stop! srv) true) "stop! returns without throwing"))
             (reset! base nil)))))))
+
+(deftest ^:e2e file-rename-delete-e2e
+  "File management over HTTP: create via PUT, rename via POST …/rename, then DELETE."
+  (let [missing (missing-modules)]
+    (if (seq missing)
+      (do (println "SKIP file-rename-delete-e2e: missing modules:" (pr-str (mapv str missing)))
+          (is true "SKIP"))
+      (let [{:keys [start! stop!]} (into {}
+                                         (map (fn [sym] [(keyword (name sym)) (requiring-resolve sym)]))
+                                         ['dao.sandbox.web/start! 'dao.sandbox.web/stop!])
+            port (free-port)
+            srv (start! {:port port})
+            _ (reset! base (str "http://127.0.0.1:" (or (:port srv) port)))
+            client (http-client)]
+        (try
+          (let [create (call! client "POST" "/api/sessions" {:body {:name "files"}})
+                sid (jget create "id")
+                owner (jget create "token")
+                f-a (str "/api/sessions/" sid "/files/a.py")
+                f-b (str "/api/sessions/" sid "/files/b.py")]
+            (testing "PUT creates a file"
+              (let [r (call! client "PUT" f-a {:token owner :body {:source "x = 1\n"}})]
+                (is (= 200 (:status r)) (str "put: " (:text r)))))
+            (testing "POST …/rename renames it"
+              (let [r (call! client "POST" (str f-a "/rename") {:token owner :body {:to "b.py"}})]
+                (is (= 200 (:status r)) (str "rename: " (:text r)))
+                (is (= "b.py" (jget r "path")) (str "rename path: " (:text r)))))
+            (testing "renamed file is readable, old path is gone"
+              (let [g (call! client "GET" f-b {:token owner})
+                    gone (call! client "GET" f-a {:token owner})]
+                (is (= 200 (:status g)) (str "get renamed: " (:text g)))
+                (is (= "x = 1\n" (jget g "source")) (str "get renamed source: " (:text g)))
+                (is (= 404 (:status gone)) (str "get old path: " (:text gone)))))
+            (testing "renaming onto an existing name is refused"
+              (call! client "PUT" f-a {:token owner :body {:source "y = 2\n"}})
+              (let [r (call! client "POST" (str f-a "/rename") {:token owner :body {:to "b.py"}})]
+                (is (= 409 (:status r)) (str "rename conflict: " (:text r)))))
+            (testing "DELETE removes the file"
+              (let [r (call! client "DELETE" f-b {:token owner})]
+                (is (= 200 (:status r)) (str "delete: " (:text r)))
+                (is (true? (jget r "deleted")) (str "delete body: " (:text r))))
+              (let [g (call! client "GET" f-b {:token owner})]
+                (is (= 404 (:status g)) (str "get deleted: " (:text g))))))
+          (finally
+            (stop! srv)
+            (reset! base nil)))))))

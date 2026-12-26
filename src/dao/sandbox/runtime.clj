@@ -218,6 +218,51 @@
     (append-event! sandbox' {:event/type :file :file/path path})
     sandbox'))
 
+(defn delete-file
+  "Remove a file from the sandbox. Returns sandbox' (unchanged if the path is
+  absent). Records a :file/deleted fact and recomputes :sandbox/defs."
+  [sandbox path]
+  (let [path (str path)]
+    (if-not (contains? (:sandbox/files sandbox) path)
+      sandbox
+      (let [files (dissoc (:sandbox/files sandbox) path)
+            order (vec (remove #{path} (:sandbox/file-order sandbox)))
+            defs (file-defs files order)
+            facts0 (:sandbox/facts sandbox)
+            eid (existing-file-eid facts0 path)
+            facts1 (add-facts facts0 [[eid :file/deleted true] [eid :file/path path]])
+            sandbox' (assoc sandbox
+                            :sandbox/files files
+                            :sandbox/file-order order
+                            :sandbox/defs defs
+                            :sandbox/facts facts1)]
+        (append-event! sandbox' {:event/type :file/deleted :file/path path})
+        sandbox'))))
+
+(defn rename-file
+  "Rename the file at `path` to `new-path`. Returns sandbox' (unchanged when the
+  source path is absent or the paths are equal). Files, order, defs and the
+  file's :file/path facts are updated."
+  [sandbox path new-path]
+  (let [path (str path) new-path (str new-path)]
+    (if (or (not (contains? (:sandbox/files sandbox) path)) (= path new-path))
+      sandbox
+      (let [src (get (:sandbox/files sandbox) path)
+            files (-> (:sandbox/files sandbox) (dissoc path) (assoc new-path src))
+            order (mapv #(if (= % path) new-path %) (:sandbox/file-order sandbox))
+            defs (file-defs files order)
+            facts0 (:sandbox/facts sandbox)
+            eid (existing-file-eid facts0 path)
+            facts1 (add-facts facts0 [[eid :file/path new-path]])
+            sandbox' (assoc sandbox
+                            :sandbox/files files
+                            :sandbox/file-order order
+                            :sandbox/defs defs
+                            :sandbox/facts facts1)]
+        (append-event! sandbox' {:event/type :file/renamed
+                                 :file/path path :file/new-path new-path})
+        sandbox'))))
+
 ;; ---------------------------------------------------------------------------
 ;; eval-expr
 

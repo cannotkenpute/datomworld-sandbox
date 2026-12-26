@@ -32,8 +32,7 @@ e = tk.Entry(root)
 e.place(x=10,y=10,width=230,height=40)
 root.update()
 e.focus_force()
-root.bind_all('<KeyPress>',lambda ev: print('KEY',ev.keysym,ev.char,flush=True))
-root.bind_all('<FocusIn>',lambda ev: print('FOCUS',ev.widget,flush=True))
+root.after(50,lambda: print('ready',flush=True))
 def click():
     print('hello',e.get(),flush=True)
     root.destroy()
@@ -48,7 +47,7 @@ root.mainloop()
         self.assertEqual('error',self.call('# dao:gui {"id":"wrong"}')['status'])
         out=list(r['output'])
         for _ in range(15):
-            if 'FOCUS .!entry' in out: break
+            if 'ready' in out: break
             out.extend(poll([]).get('output',[]))
         for events in [[['down',35,38,1],['up',35,38,1]], [['key','a',True],['key','a',False]], [['down',40,99,1],['up',40,99,1]],[],[],[]]:
             result=poll(events)

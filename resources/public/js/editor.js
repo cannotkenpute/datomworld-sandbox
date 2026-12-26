@@ -194,7 +194,7 @@
   var STYLE_ID = 'sbx-editor-style';
 
   var CSS = [
-    '.sbx-editor{position:relative;display:flex;align-items:stretch;height:100%;min-height:160px;overflow:hidden;box-sizing:border-box;background:var(--panel,#fffdfa);color:var(--text,#1e1816);font-family:var(--mono,"Geist Mono",ui-monospace,monospace);font-size:13px;line-height:20px;text-align:left;}',
+    '.sbx-editor{position:relative;display:flex;align-items:stretch;height:100%;min-height:160px;overflow:hidden;box-sizing:border-box;background:var(--panel,#fffdfa);color:var(--text,#1e1816);font-family:var(--mono,"Fragment Mono",ui-monospace,monospace);font-size:13px;line-height:20px;text-align:left;}',
     '.sbx-editor *{box-sizing:border-box;}',
     '.sbx-editor-gutter{flex:0 0 auto;overflow:hidden;user-select:none;-webkit-user-select:none;padding:12px 10px 12px 12px;min-width:3.4em;text-align:right;color:var(--muted,#6e6460);background:var(--panel-2,#f4f1ec);border-right:1px solid var(--border,#e6e0d8);font-family:inherit;font-size:inherit;line-height:inherit;font-variant-ligatures:none;font-feature-settings:"liga" 0;}',
     '.sbx-editor-lines{white-space:pre;will-change:transform;line-height:inherit;font-variant-numeric:tabular-nums;}',
