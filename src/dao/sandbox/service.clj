@@ -1,0 +1,693 @@
+(ns dao.sandbox.service
+  "Backend C — session registry, Shibi bearer auth and every business op for
+  the web IDE (docs/WEB.md §2C).
+
+  State is a plain map `{:sessions {id session} :seq n}` owned by the caller
+  (normally an atom). Every op is a pure function `[state' result-map]`:
+  `result-map` is `{:status \"ok\" :data {..}}` or
+  `{:status \"error\" :error \"..\" :code \"not_found\"|\"denied\"|..}`; the
+  :data map mirrors the REST response body of §2.5 so the HTTP layer can
+  forward it unchanged.
+
+  A session is
+    {:id \"s1\" :name \"Untitled\" :token \"<bearer>\" :sandbox <runtime sbx>
+     :worker <isolation worker|nil> :worker-opts {:name :dir :memory-mb :timeout-ms}
+     :created-at ms :last-touch ms :status \"open\"|\"closed\"|\"reclaimed\"
+     :last-result {..}|nil :eval-output [line ..]}
+
+  pyfront and isolation are resolved lazily with `requiring-resolve` so this
+  namespace compiles (and the non-eval ops work) even while those modules are
+  still being written; a missing module fails at call time, not at load time.
+
+  Choicess documented in-line (see §2C \"document your choice\"):
+  - `remainingMs` is measured against the lease's :lease/renewed-at +
+    :lease/duration-ms at `now`; 0 whenever the lease is not granted (reclaimed,
+    released, closed).
+  - `op-output` returns the sandbox engine's captured lines (`runtime/output`)
+    followed by the stdout lines accumulated from isolated evaluations
+    (`:eval-output`), because in worker mode stdout lives in the child JVM."
+  (:require [clojure.string :as str]
+            [dao.sandbox.runtime :as rt]
+            [dao.sandbox.shibi :as shibi]
+            [dao.sandbox.facts :as facts]
+            [dao.sandbox.snapshot :as snap]
+            [dao.sandbox.jing :as jing])
+  (:import (java.util UUID)))
+
+;; ---------------------------------------------------------------------------
+;; contract constants
+
+(def secret "dao-sandbox-dev-secret")
+
+(def caps [:sandbox/read :sandbox/eval :sandbox/write :sandbox/snapshot :sandbox/lease])
+
+(def ^:private caps-set (set caps))
+
+(def ^:private worker-memory-mb 192)
+(def ^:private worker-timeout-ms 3000)
+
+;; Live-IDE lease defaults: 10 minutes of silence before a session is reclaimed,
+;; with a 24h maximum tenure (the holder may renew until the cap). Callers may
+;; override both in op-create's opts.
+(def ^:private default-lease-duration-ms 600000)
+(def ^:private default-lease-max-tenure-ms 86400000)
+
+(defn initial-state
+  "Fresh registry state: no sessions, sequence 0 (ids will be s1, s2, ...)."
+  []
+  {:sessions {} :seq 0})
+
+;; ---------------------------------------------------------------------------
+;; lazy sibling-module access (pyfront / isolation)
+
+(defn- resolve-fn
+  "Resolve dao.sandbox.<mod>/<fname> at call time, throwing a readable ex-info
+  when the module is not on the classpath yet."
+  [mod fname]
+  (try
+    (requiring-resolve (symbol (str "dao.sandbox." mod) (name fname)))
+    (catch Throwable t
+      (throw (ex-info (str "dao.sandbox." mod " is not available: "
+                           (or (ex-message t) (str t)))
+                      {:module mod :fn fname} t)))))
+
+(defn- compile-script [code]
+  ((resolve-fn "pyfront" "compile-script") code))
+
+(defn- iso-start [opts]
+  ((resolve-fn "isolation" "start") opts))
+
+(defn- iso-eval! [worker req]
+  ((resolve-fn "isolation" "eval!") worker req))
+
+(defn- iso-stop! [worker]
+  ((resolve-fn "isolation" "stop!") worker))
+
+(defn- iso-info [worker]
+  (try ((resolve-fn "isolation" "info") worker) (catch Throwable _ nil)))
+
+(defn- iso-alive? [worker]
+  (try (boolean ((resolve-fn "isolation" "alive?") worker))
+       (catch Throwable _ false)))
+
+;; ---------------------------------------------------------------------------
+;; small helpers
+
+(defn- now-ms [] (System/currentTimeMillis))
+
+(defn- ok [data] {:status "ok" :data data})
+
+(defn- err
+  ([msg] {:status "error" :error msg})
+  ([msg code] {:status "error" :error msg :code code}))
+
+(defn- norm-cap
+  "Capability as a keyword; strings (\"sandbox/read\") are accepted too."
+  [cap]
+  (cond
+    (keyword? cap) cap
+    (string? cap) (keyword cap)
+    :else nil))
+
+(defn- bearer->token
+  "Accept either a bearer string or an already-decoded token map."
+  [bearer]
+  (cond
+    (map? bearer) bearer
+    (string? bearer) (shibi/from-bearer bearer)
+    :else nil))
+
+(defn allows-bearer?
+  "True iff `bearer` decodes to a token signed with `secret`, whose grantee is
+  `id`, whose caps contain `cap`, and which is not expired at `now`."
+  [bearer cap id now]
+  (let [tok (bearer->token bearer)
+        cap (norm-cap cap)]
+    (boolean
+     (and (map? tok)
+          (some? cap)
+          (shibi/verify tok secret)
+          (= (:token/grantee tok) id)
+          (shibi/allows? tok cap now secret)))))
+
+(defn- session-of
+  "Session map for id in state, or nil."
+  [state id]
+  (get-in state [:sessions id]))
+
+(defn- check
+  "Look up session `id` and authorize `bearer` for `cap` at `now`.
+  Returns [session nil] or [nil error-result]."
+  [state id bearer cap now]
+  (let [s (session-of state id)]
+    (cond
+      (nil? s) [nil (err "no such session" "not_found")]
+      (not (allows-bearer? bearer cap id now)) [nil (err "capability denied" "denied")]
+      :else [s nil])))
+
+(defn- cap-str
+  "Keyword capability → its JSON string form (\"sandbox/read\")."
+  [cap]
+  (if-let [ns-part (namespace cap)]
+    (str ns-part "/" (name cap))
+    (name cap)))
+
+(defn- value-text
+  "Display text for an eval value: `(str v)` for scalars (numbers, strings,
+  booleans), `(pr-str v)` otherwise (collections, closure descriptors, ...)."
+  [v]
+  (cond
+    (nil? v) ""
+    (or (number? v) (string? v) (boolean? v)) (str v)
+    :else (pr-str v)))
+
+(defn- eval-data
+  "Normalize an isolation/compile result into the §2.5 eval response body."
+  [res]
+  (let [ok? (= :ok (:status res))
+        value (when ok? (:value res))]
+    {:status (if ok? "ok" "error")
+     :value value
+     :valueText (when ok? (value-text value))
+     :output (vec (or (:output res) []))
+     :error (when-not ok? (or (:error res) "eval error"))
+     :ms (long (or (:ms res) 0))}))
+
+(defn- compile-error-text
+  "Readable message for a pyfront/compile-script failure; prefixes the line
+  number when the exception carries {:line n}."
+  [^Throwable t]
+  (let [d (ex-data t)
+        msg (or (ex-message t) (str t))]
+    (if-let [line (:line d)]
+      (str "line " line ": " msg)
+      msg)))
+
+(defn- lease-info
+  "Lease status at `now`: {:state \"granted\"|\"reclaimed\"|\"released\"|\"unknown\"
+  :remainingMs n}. remainingMs = max(0, renewed-at + duration-ms - now) when the
+  lease is granted, 0 otherwise."
+  [sbx now]
+  (let [st (rt/lease-state sbx now)
+        l (get-in (:sandbox/lease-book sbx) [:leases (:sandbox/lease sbx)])
+        dur (:lease/duration-ms l)
+        renewed (:lease/renewed-at l)
+        rem (if (and (= "granted" st) (some? dur) (some? renewed) (some? now))
+              (max 0 (- (+ (long renewed) (long dur)) (long now)))
+              0)]
+    {:state (or st "unknown")
+     :remainingMs (long rem)}))
+
+(defn summary
+  "JSON-safe summary of a session at `now`:
+  {:id :name :status :files [path ..] :lease {:state :remainingMs}
+   :sandbox {:mode :memoryMb :timeoutMs}}."
+  [session now]
+  (let [sbx (:sandbox session)
+        opts (or (:worker-opts session) {})
+        winfo (when-let [w (:worker session)] (iso-info w))
+        mode (cond
+               winfo (some-> (:mode winfo) name)
+               (:worker session) "process"
+               :else "stopped")]
+    {:id (:id session)
+     :name (:name session)
+     :status (or (:status session) "open")
+     :files (vec (:sandbox/file-order sbx))
+     :lease (lease-info sbx now)
+     :sandbox {:mode mode
+               :memoryMb (long (or (:memory-mb opts) worker-memory-mb))
+               :timeoutMs (long (or (:timeout-ms opts) worker-timeout-ms))}}))
+
+;; ---------------------------------------------------------------------------
+;; lifecycle helpers
+
+(defn- stop-worker!
+  "Best-effort isolation/stop! of a session's worker (never throws)."
+  [session]
+  (when-let [w (:worker session)]
+    (try (iso-stop! w) (catch Throwable _ nil)))
+  nil)
+
+(defn- close-sandbox
+  "runtime/close if the sandbox is still open; never throws."
+  [sbx]
+  (try
+    (if (= :open (:sandbox/status sbx)) (rt/close sbx) sbx)
+    (catch Throwable _ sbx)))
+
+(defn- reclaim-session
+  "Kill the worker, close the sandbox and mark the session \"reclaimed\"."
+  [s now]
+  (stop-worker! s)
+  (-> s
+      (assoc :status "reclaimed"
+             :sandbox (close-sandbox (:sandbox s))
+             :worker nil
+             :last-touch now)))
+
+(defn- close-session
+  "Stop the worker, close the sandbox and mark the session \"closed\"."
+  [s now]
+  (stop-worker! s)
+  (-> s
+      (assoc :status "closed"
+             :sandbox (close-sandbox (:sandbox s))
+             :worker nil
+             :last-touch now)))
+
+(defn- renew-quietly
+  "Best-effort activity renewal: extend the lease to `now` via rt/renew-lease.
+  Never throws; a refused renewal (lapsed/past-cap) returns the sandbox as-is."
+  [sbx now]
+  (try (rt/renew-lease sbx now) (catch Throwable _ sbx)))
+
+(defn- gate
+  "Open/lease gate for mutating operations. Returns
+  {:state state' :session s' :error nil|result-map}. When the lease has lapsed
+  at `now` the session is marked reclaimed and the error is
+  \"sandbox reclaimed\"."
+  [state s now]
+  (let [st (:status s)]
+    (cond
+      (= "reclaimed" st) {:state state :error (err "sandbox reclaimed")}
+      (= "closed" st) {:state state :error (err "sandbox closed")}
+      (not= "open" st) {:state state :error (err (str "sandbox " st))}
+      (not= "granted" (rt/lease-state (:sandbox s) now))
+      (let [s' (reclaim-session s now)]
+        {:state (assoc-in state [:sessions (:id s)] s')
+         :error (err "sandbox reclaimed")})
+      :else {:state state :session s :error nil})))
+
+;; ---------------------------------------------------------------------------
+;; list / create
+
+(defn op-create
+  "Create a session: runtime sandbox + isolation worker + owner token (all caps,
+  grantee = session id). opts: {:name \"Untitled\"} plus optional test-friendly
+  :now, :lease-duration-ms, :lease-max-tenure-ms, :dir.
+  Returns data {:id :name :token}."
+  [state {:keys [name now lease-duration-ms lease-max-tenure-ms dir] :as _opts}]
+  (let [now (long (or now (now-ms)))
+        seq' (inc (long (or (:seq state) 0)))
+        id (str "s" seq')
+        sname (if (str/blank? (str name)) "Untitled" (str name))
+        base-dir (or dir (str (System/getProperty "java.io.tmpdir")
+                              "/dao-sandbox-" id "-" now))
+        worker-opts {:name id :dir base-dir
+                     :memory-mb worker-memory-mb :timeout-ms worker-timeout-ms}
+        lease-dur (long (or lease-duration-ms default-lease-duration-ms))
+        lease-tenure (long (or lease-max-tenure-ms default-lease-max-tenure-ms))
+        created (try
+                  (let [sbx (rt/create {:name sname :owner id :dir base-dir :now now
+                                        :lease-duration-ms lease-dur
+                                        :lease-max-tenure-ms lease-tenure})
+                        w (iso-start worker-opts)
+                        tok (shibi/mint {:issuer "dao-sandbox"
+                                         :grantee id
+                                         :caps (set caps)
+                                         :secret secret
+                                         :expires-at nil})]
+                    {:sbx sbx :worker w :token (shibi/bearer tok)})
+                  (catch Throwable t {:error t}))]
+    (if-let [t (:error created)]
+      [state (err (str "could not create session: " (or (ex-message t) (str t))))]
+      (let [s {:id id
+               :name sname
+               :token (:token created)
+               :sandbox (:sbx created)
+               :worker (:worker created)
+               :worker-opts worker-opts
+               :created-at now
+               :last-touch now
+               :status "open"
+               :last-result nil
+               :eval-output []}]
+        [(-> state
+             (assoc :seq seq')
+             (assoc-in [:sessions id] s))
+         (ok {:id id :name sname :token (:token s)})]))))
+
+(defn- session-order
+  "Numeric suffix of a session id (s1, s2, ... s10) for stable ordering."
+  [s]
+  (let [m (re-find #"\d+" (str (:id s)))]
+    (if m (Long/parseLong m) 0)))
+
+(defn op-list
+  "All sessions as [{:id :name :status :files}], ordered by id."
+  [state]
+  [state
+   (ok {:sessions
+        (mapv (fn [s] {:id (:id s)
+                       :name (:name s)
+                       :status (or (:status s) "open")
+                       :files (vec (:sandbox/file-order (:sandbox s)))})
+              (sort-by session-order (vals (:sessions state))))})])
+
+;; ---------------------------------------------------------------------------
+;; read ops
+
+(defn op-get
+  "Session summary + :sources {path src} + :functions [{:name :params}].
+  Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      (let [sbx (:sandbox s)
+            fns (vec (rt/functions sbx))]
+        [state (ok {:session (assoc (summary s now) :functions fns)
+                    :sources (into {} (:sandbox/files sbx))
+                    :functions fns})]))))
+
+(defn op-get-file
+  "Source of `path` in the session. Cap: :sandbox/read."
+  [state id path bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      (let [path (str path)
+            src (get (:sandbox/files (:sandbox s)) path)]
+        (if (nil? src)
+          [state (err "no such file" "not_found")]
+          [state (ok {:path path :source src})])))))
+
+(defn op-functions
+  "Functions defined by the session's files. Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      [state (ok {:functions (vec (rt/functions (:sandbox s)))})])))
+
+(defn op-snapshots
+  "Snapshots recorded in the sandbox fact log: [{:hash :at :size}], oldest
+  first. `:at` is the manifest's :created-at, `:size` the stored byte count.
+  Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      (let [sbx (:sandbox s)
+            store (:sandbox/jing sbx)
+            hashes (distinct (map :v (facts/by-attr (:sandbox/facts sbx) :snapshot/hash)))]
+        [state
+         (ok {:snapshots
+              (vec (keep (fn [h]
+                           (when (string? h)
+                             (let [m (try (snap/manifest store h) (catch Throwable _ nil))
+                                   bs (try (jing/get-bytes store h) (catch Throwable _ nil))]
+                               (when (or m bs)
+                                 {:hash h
+                                  :at (:created-at m)
+                                  :size (if bs (alength ^bytes bs) 0)}))))
+                         hashes))})]))))
+
+(defn op-lease
+  "Current lease state: {:state :remainingMs}. Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      [state (ok (lease-info (:sandbox s) now))])))
+
+(defn op-output
+  "Captured stdout: sandbox-engine lines followed by lines accumulated from
+  isolated evals. Cap: :sandbox/read."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/read now)]
+    (if error
+      [state error]
+      (let [sbx (:sandbox s)
+            lines (vec (concat (try (rt/output sbx) (catch Throwable _ []))
+                               (:eval-output s)))]
+        [state (ok {:output lines})]))))
+
+;; ---------------------------------------------------------------------------
+;; write ops
+
+(defn op-put-file
+  "Add/replace a Python file. Cap: :sandbox/write."
+  [state id path source bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/write now)
+        p (some-> path str)]
+    (cond
+      error [state error]
+      (or (nil? p) (str/blank? p)) [state (err "path required")]
+      (or (str/includes? p "..") (str/starts-with? p "/")) [state (err "invalid path")]
+      :else
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (let [sbx0 (renew-quietly (:sandbox session) now)
+                sbx' (try (rt/put-file sbx0 p (str (or source "")))
+                          (catch Throwable t {:put-file-error t}))]
+            (if (:put-file-error sbx')
+              [state (err (str "could not write file: "
+                               (or (ex-message (:put-file-error sbx')) "error")))]
+              [(assoc-in state [:sessions id]
+                         (assoc session :sandbox sbx' :last-touch now))
+               (ok {:path p})])))))))
+
+(defn op-snapshot
+  "Snapshot the sandbox manifest. Cap: :sandbox/snapshot. Data {:hash :size}."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/snapshot now)]
+    (if error
+      [state error]
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (let [res (try
+                      (let [[sbx' r] (rt/snapshot! (renew-quietly (:sandbox session) now))]
+                        {:sbx sbx' :r r})
+                      (catch Throwable t {:error t}))]
+            (if-let [t (:error res)]
+              [state (err (str "snapshot failed: " (or (ex-message t) (str t))))]
+              [(assoc-in state [:sessions id]
+                         (assoc session :sandbox (:sbx res) :last-touch now))
+               (ok {:hash (:snapshot/hash (:r res))
+                    :size (:snapshot/size (:r res))})])))))))
+
+(defn op-restore
+  "Restore snapshot `hash` into the sandbox. Cap: :sandbox/snapshot.
+  Data {:restored true :hash hash}."
+  [state id hash bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/snapshot now)]
+    (if error
+      [state error]
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (if (str/blank? (str hash))
+            [state (err "hash required")]
+            (let [res (try
+                        (let [[sbx' r] (rt/restore (renew-quietly (:sandbox session) now) (str hash))]
+                          {:sbx sbx' :r r})
+                        (catch Throwable t {:error t}))]
+              (if-let [t (:error res)]
+                [state (err (str "restore failed: " (or (ex-message t) (str t))))]
+                [(assoc-in state [:sessions id]
+                           (assoc session :sandbox (:sbx res) :last-touch now))
+                 (ok {:restored true :hash (or (:snapshot/hash (:r res)) (str hash))})]))))))))
+
+;; ---------------------------------------------------------------------------
+;; eval / run
+
+(defn- do-eval
+  "Shared body of op-eval / op-run: gate on open+lease, compile, run in the
+  session worker, update state."
+  [state s code now]
+  (let [{:keys [state session error]} (gate state s now)]
+    (if error
+      [state error]
+      (let [s (update session :sandbox renew-quietly now)]
+        (if-let [w (:worker s)]
+          (let [compiled (try
+                           {:value (compile-script (str code))}
+                           (catch Throwable t {:error t}))]
+            (if-let [t (:error compiled)]
+              [(assoc-in state [:sessions (:id s)] (assoc s :last-touch now))
+               (ok (eval-data {:status :error
+                               :error (compile-error-text t)
+                               :output []
+                               :ms 0}))]
+              (let [defs (vec (concat (:sandbox/defs (:sandbox s))
+                                      (:defs (:value compiled))))
+                    expr (:expr (:value compiled))
+                    t0 (now-ms)
+                    res (try
+                          (iso-eval! w {:defs defs
+                                        :expr expr
+                                        :timeout-ms (long (or (get-in s [:worker-opts :timeout-ms])
+                                                              worker-timeout-ms))})
+                          (catch Throwable t
+                            {:status :error
+                             :error (str "eval failed: " (or (ex-message t) (str t)))
+                             :output []
+                             :ms (- (now-ms) t0)}))
+                    ms (long (or (:ms res) (- (now-ms) t0)))
+                    data (eval-data (assoc res :ms ms))
+                    out (vec (or (:output data) []))
+                    s' (-> s
+                           (assoc :last-touch now
+                                  :last-result data
+                                  :eval-output (into (vec (:eval-output s)) out)))]
+                [(assoc-in state [:sessions (:id s')] s') (ok data)])))
+          [state (err "no worker for session")])))))
+
+(defn op-eval
+  "Compile `code` with pyfront/compile-script and evaluate it in the session's
+  isolation worker with the sandbox's defs. Cap: :sandbox/eval.
+  Denies with \"sandbox reclaimed\" once the lease has lapsed.
+  Data: {:status :value :valueText :output :error :ms}."
+  [state id code bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/eval now)]
+    (if error
+      [state error]
+      (do-eval state s code now))))
+
+(defn op-run
+  "Read file `path` and evaluate its source. Cap: :sandbox/eval."
+  [state id path bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/eval now)]
+    (if error
+      [state error]
+      (let [src (get (:sandbox/files (:sandbox s)) (str path))]
+        (if (nil? src)
+          [state (err "no such file" "not_found")]
+          (do-eval state s src now))))))
+
+;; ---------------------------------------------------------------------------
+;; share / renew / close
+
+(defn- caps-seq
+  "Requested caps normalized to keywords; nil/empty defaults to read-only."
+  [requested]
+  (let [cs (or (seq requested) [:sandbox/read])]
+    (mapv norm-cap cs)))
+
+(defn op-share
+  "Attenuate the presented token into a share token scoped to this session:
+  grantee = session id, caps ⊆ requested caps (never wider than the presented
+  token), optional ttl-seconds -> expires-at (+ now (* 1000 ttl)). Cap:
+  :sandbox/lease (only the owner — or a token holding lease — may share).
+  Data {:token \"<bearer>\" :caps [\"sandbox/read\" ..]}."
+  [state id {:keys [caps ttl-seconds]} bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/lease now)]
+    (if error
+      [state error]
+      (let [tok (bearer->token bearer)
+            req (caps-seq caps)]
+        (cond
+          (some nil? req)
+          [state (err "invalid capability")]
+
+          (seq (remove caps-set req))
+          [state (err (str "unknown capability: "
+                           (name (first (remove caps-set req)))))]
+
+          (seq (remove (:token/caps tok) req))
+          [state (err "cannot grant capabilities beyond the presented token" "denied")]
+
+          :else
+          (let [ttl (some-> ttl-seconds long)
+                exp (when (and ttl (pos? ttl)) (+ now (* 1000 ttl)))
+                base (assoc tok
+                            :token/id (str "tok-" (UUID/randomUUID))
+                            :token/grantee id
+                            :token/expires-at exp)
+                shared (shibi/attenuate base (set req) secret)
+                out-caps (vec (sort (map cap-str (:token/caps shared))))]
+            [state (ok {:token (shibi/bearer shared) :caps out-caps})]))))))
+
+(defn op-renew
+  "Renew the session lease at now (no-op past the lease cap). Cap:
+  :sandbox/lease. Data {:lease {:state :remainingMs}}."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/lease now)]
+    (if error
+      [state error]
+      (let [{:keys [state session error]} (gate state s now)]
+        (if error
+          [state error]
+          (let [sbx' (try (rt/renew-lease (:sandbox session) now)
+                          (catch Throwable _ (:sandbox session)))
+                s' (assoc session :sandbox sbx' :last-touch now)
+                st (rt/lease-state sbx' now)]
+            (if (= "granted" st)
+              [(assoc-in state [:sessions id] s')
+               (ok {:lease (lease-info sbx' now)})]
+              (let [s'' (reclaim-session s' now)]
+                [(assoc-in state [:sessions id] s'')
+                 (err "sandbox reclaimed")]))))))))
+
+(defn op-close
+  "Close the session: stop the worker, close the runtime sandbox, status
+  \"closed\". Cap: :sandbox/lease. Data {:closed true}."
+  [state id bearer]
+  (let [now (now-ms)
+        [s error] (check state id bearer :sandbox/lease now)]
+    (if error
+      [state error]
+      (if (= "closed" (:status s))
+        [state (ok {:closed true})]
+        [(assoc-in state [:sessions id] (close-session s now))
+         (ok {:closed true})]))))
+
+;; ---------------------------------------------------------------------------
+;; sweeper
+
+(defn sweep!
+  "Judge every open session's lease at `now`. Sessions whose lease has been
+  reclaimed are reclaimed for real: isolation/stop! the worker, runtime/close
+  the sandbox, status \"reclaimed\". Pure: returns state'."
+  [state now]
+  (let [now (long (or now (now-ms)))]
+    (reduce-kv
+     (fn [st id s]
+       (if (and (= "open" (or (:status s) "open"))
+                (try (= "reclaimed" (rt/lease-state (:sandbox s) now))
+                     (catch Throwable _ false)))
+         (assoc-in st [:sessions id] (reclaim-session s now))
+         st))
+     state
+     (:sessions state))))
+
+(defn start-sweeper!
+  "Start a daemon thread calling (swap! state-atom sweep! (System/currentTimeMillis))
+  every interval-ms. Returns an idempotent stop-fn that interrupts the thread."
+  [state-atom interval-ms]
+  (let [stopped (atom false)
+        interval (max 20 (long (or interval-ms 1000)))
+        ^Thread t (Thread.
+                   (fn []
+                     (while (not @stopped)
+                       (try
+                         (Thread/sleep interval)
+                         (when-not @stopped
+                           (swap! state-atom sweep! (System/currentTimeMillis)))
+                         (catch InterruptedException _ nil)
+                         (catch Throwable _ nil))))
+                   "dao-sandbox-sweeper")]
+    (.setDaemon t true)
+    (.start t)
+    (fn stop-sweeper []
+      (reset! stopped true)
+      (.interrupt t)
+      (try (.join t 500) (catch InterruptedException _ nil))
+      nil)))
