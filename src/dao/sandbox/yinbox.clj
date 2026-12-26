@@ -23,6 +23,7 @@
    :engine "yin.vm"
    :semantic-abi "yin-python3-v1"
    :image-version image/image-version
+   :image-file "python.box"
    :compatibility (into (sorted-map)
                         (map (fn [[k v]] [(name k) (select-keys v [:status :target])])
                              compat/matrix))})
