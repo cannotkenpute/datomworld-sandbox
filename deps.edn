@@ -2,6 +2,9 @@
  :deps {org.clojure/clojure {:mvn/version "1.11.1"}
         ;; The datom.world engine, consumed straight from the existing checkout.
         datomworld/datomworld {:local/root "/home/kshen/.gemini/antigravity/scratch/datomworld"}
+        ;; yin.box — image/runtime layer; python3:core runs the Yang subset on
+        ;; Yin.VM with no Docker (the DaoCompute runtime seam).
+        yinbox/yinbox {:local/root "/home/kshen/Documents/projects/yin-box"}
         org.clojure/core.async {:mvn/version "1.8.741"}
         org.clojure/data.json {:mvn/version "2.5.0"}
         com.cognitect/transit-clj {:mvn/version "1.0.333"}

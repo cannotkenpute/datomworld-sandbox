@@ -1,4 +1,12 @@
-# CPython in the web IDE
+# Legacy CPython compatibility adapter
+
+> **This is the legacy backend.** dao.sandbox now links directly with
+> [yin.box](https://github.com/cannotkenpute/yin-box) — the `python3:core` image (`python.box`)
+> runs the supported Python subset on Yin.VM with no Docker. The CPython-in-a-container path
+> documented below is retained **only** for Python the Yang frontend does not yet cover
+> (full Python 3.12, third-party packages, Tkinter, the Terminal tab), and is being retired as
+> yin.box expands its semantics. It is explicitly identified as CPython — never presented as
+> Yin.VM execution.
 
 Start the service from this checkout on Linux. Install Docker, make it accessible to the service account, and use `/usr/bin/python3` (3.10+). Pull the pinned image once:
 

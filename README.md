@@ -1,24 +1,41 @@
-# dao.sandbox — a browser Python IDE on Datom.World
+# dao.sandbox — the browser IDE for Datom.World
 
-Write Python in a browser, run it in a Linux container, and interact with a console or a Tkinter window in the same tab. **The web IDE uses CPython 3.12 for every program.** You don’t need an import or a `requirements.txt` file to use loops, conditionals, classes, or multiline functions.
+Write and run programs in a browser, and interact with a console or a Tkinter window in the same
+tab. **dao.sandbox is the IDE layer only**: it edits files, manages sessions, capabilities and
+leases, and sends each run to a **yin.box runtime** that performs the actual execution.
 
-[Datom.World](https://datom.world) manages session facts, capabilities, leases, and replay manifests. The standalone CLI still runs the smaller Yang/Yin language. The browser frontend is plain HTML, CSS, and JavaScript served by http-kit. No Node build or CDN is required.
+> **Where execution happens.** dao.sandbox links **directly with
+> [yin.box](https://github.com/cannotkenpute/yin-box)** — the Docker-independent runtime whose
+> manifests drive *any* language frontend (Yin, Python, and later JavaScript, Lua, a Clojure
+> subset, Rust). The `python3:core` image is the `python.box` manifest, compiled by
+> `:yang.python` and executed by Yin.VM. **Docker is no longer the execution path**: the old
+> CPython-in-a-container adapter is retained only as a *legacy compatibility backend* for
+> Python the Yang frontend does not yet cover, and is being retired. See
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the split.
 
-> **For trusted development environments only.** The server defaults to loopback. It has no account login, TLS, or global resource quotas, and uses a development signing secret. The host controller can operate Docker. Don’t expose it to the public internet.
+[Datom.World](https://datom.world) manages session facts, capabilities, leases, and replay
+manifests. The browser frontend is plain HTML, CSS, and JavaScript served by http-kit. No Node
+build or CDN is required.
+
+> **For trusted development environments only.** The server defaults to loopback. It has no
+> account login, TLS, or global resource quotas, and uses a development signing secret. The host
+> controller can operate Docker. Don't expose it to the public internet.
 
 [Quick start](#quick-start) · [Using the IDE](#using-the-ide) · [Tkinter](#tkinter) · [Completions](#inline-completions) · [Limits](#runtime-and-storage) · [API](#rest-api) · [Tests](#tests)
 
 ## Quick start
 
-The server needs Linux, a JDK (21 recommended), the [Clojure CLI](https://clojure.org/guides/install_clojure), `/usr/bin/python3` (3.10+), and a Docker daemon accessible to the service account. Browser clients need none of these.
+The server needs Linux, a JDK (21 recommended) and the [Clojure CLI](https://clojure.org/guides/install_clojure). The yin.box runtime needs nothing else — execution is Yin.VM, no Docker. A Docker daemon and `/usr/bin/python3` (3.10+) are required **only** for the legacy CPython compatibility adapter (Tkinter, pygame, the Terminal tab). Browser clients need none of these.
 
 1. Clone this repository and obtain a compatible Datom.World engine checkout. In [deps.edn](deps.edn), change the machine-specific `datomworld/datomworld` dependency to `{:local/root "/absolute/path/to/datomworld"}`. The engine is not bundled.
-2. From the repository root, pull the pinned Python image. Build the optional Tk image **before** opening a GUI session.
-
+2. From the repository root, start the web server (yin.box runs on Yin.VM, no Docker):
+```sh
+clojure -M:web 8193
+```
+The legacy CPython adapter (only if you need full Python, Tkinter or the Terminal tab) additionally needs the pinned image and the Tk image:
 ```sh
 docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 docker build -t dao-python-tk:3.12 resources/tk  # optional: Tkinter
-clojure -M:web 8193
 ```
 
 3. Open [http://127.0.0.1:8193](http://127.0.0.1:8193). The IDE creates a session and remembers its credentials in browser storage. Check [the health endpoint](http://127.0.0.1:8193/api/health) if the page does not load. Omitting the port starts the web server on 8080.
@@ -112,6 +129,8 @@ Create a session with `POST /api/sessions` and a JSON body such as `{"name":"dem
 | Method | Path | Cap | Body | 200 response |
 |---|---|---|---|---|
 | GET | `/api/health` | — | — | `{ok:true, service:"dao-sandbox", time:ms}` |
+| GET | `/api/yinbox` | — | — | `{runtime:{runtime:"python3:core", engine:"yin.vm", semantic-abi, image-version, image-file:"python.box", compatibility}}` |
+| POST | `/api/yinbox/eval` | — | `{code}` | `{status:"ok"\|"error", value, valueText, output, error, ms}` — Yin.VM, no Docker |
 | POST | `/api/sessions` | — | `{name, cpuCores?, storageMb?}` | `{id, name, token}` |
 | GET | `/api/sessions` | — | — | `{sessions:[{id,name,status,files}]}` |
 | GET | `/api/sessions/:id` | read | — | `{session:{id,name,status,files,functions,lease:{state,remainingMs},sandbox:{mode,memoryMb,timeoutMs,cpuCores,storageMb,pythonActive}}, sources}` |
@@ -141,9 +160,18 @@ caller's, and it carries an optional `ttlSeconds` expiry. An eval that ran and f
 
 ## Architecture and CLI
 
+The repository has one responsibility — the IDE — and delegates execution to a runtime.
+
 - [web.clj](src/dao/sandbox/web.clj) serves the editor and JSON routes. [service.clj](src/dao/sandbox/service.clj) checks capabilities and leases and coordinates sessions.
-- [python.clj](src/dao/sandbox/python.clj) sends web executions to the [host controller](resources/box.py). [guest.py](resources/guest.py) executes code inside the container, not on the host. [display.py](resources/tk/display.py) handles Tk graphics and input.
-- [runtime.clj](src/dao/sandbox/runtime.clj) records file and execution facts for the original engine. The [CLI](src/dao/sandbox/cli.clj) uses Yang/Yin, **not CPython**. Its expression-oriented subset is useful for engine experiments, not general Python applications.
+- Execution is delegated across a **runtime boundary** to **yin.box**, now a direct dependency.
+  [yinbox.clj](src/dao/sandbox/yinbox.clj) adapts the `python3:core` runtime (the `python.box`
+  image, `:yang.python` → Yin.VM) and is served at `/api/yinbox` and `/api/yinbox/eval` — no
+  Docker, no CPython. The old CPython-in-a-container adapters ([python.clj](src/dao/sandbox/python.clj)
+  → the [host controller](resources/box.py) → [guest.py](resources/guest.py)) remain only as a
+  *legacy compatibility backend* for Python the Yang frontend does not yet cover. See
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- [runtime.clj](src/dao/sandbox/runtime.clj) records file and execution facts for the replay
+  layer. Set up a session and run a program with:
 
 ```sh
 clojure -M:run demo
@@ -152,7 +180,9 @@ clojure -M:run snapshot
 clojure -M:run query '[:find ?e ?n :where [?e :name ?n]]'
 ```
 
-The original [engine contract](docs/CONTRACT.md) and [web design notes](docs/WEB.md) describe the initial architecture. For current web execution behavior, follow this README and [docs/PYTHON.md](docs/PYTHON.md).
+The [engine contract](docs/CONTRACT.md) and [web design notes](docs/WEB.md) describe the original
+architecture. For current execution behavior, follow this README and [docs/PYTHON.md](docs/PYTHON.md),
+and see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how execution is delegated to yin.box.
 
 ## Tests
 

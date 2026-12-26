@@ -1,5 +1,10 @@
 # Design
 
+> **Scope:** this file is the visual/interaction design of **the IDE** only. It says nothing about
+> how programs execute — execution is delegated to yin.box runtimes (see
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). Nothing here changes when a new language runtime
+> is added.
+
 **Mode:** Operate — the visitor is here to get a coding task done.
 **World (user-confirmed, pinned):** Replit's current look — light warm-gray paper, `#FF3C00`
 orange, Diatype-style neo-grotesque sans, mono for code.

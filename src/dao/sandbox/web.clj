@@ -51,6 +51,7 @@
     [clojure.string :as str]
     [dao.sandbox.serve :as serve]
     [dao.sandbox.completion :as completion]
+    [dao.sandbox.yinbox :as yinbox]
     [org.httpkit.server :as http])
   (:import
     (java.io ByteArrayOutputStream File InputStream)
@@ -480,6 +481,30 @@
                       "ok" true
                       "service" "dao-sandbox"
                       "time" (System/currentTimeMillis)}))
+
+(defn- op-yinbox
+  "GET /api/yinbox — the yin.box python3:core runtime identity (non-Docker)."
+  []
+  (json-response 200 {"status" "ok"
+                      "runtime" (yinbox/runtime-identity)}))
+
+(defn- op-yinbox-eval
+  "POST /api/yinbox/eval — run source through python3:core (Yin.VM, no Docker,
+  no session). An unsupported Python feature is an explicit error, never a
+  silent CPython fallback."
+  [req]
+  (let [{:keys [body error]} (json-body req)
+        code (:code body)]
+    (cond
+      error (err-response 400 "bad_request" error)
+      (not (string? code)) (err-response 400 "bad_request" "code is required")
+      :else (let [r (yinbox/eval-source code)]
+              (json-response 200 {"status" (:status r)
+                                  "value" (:value r)
+                                  "valueText" (when (some? (:value r)) (str (:value r)))
+                                  "output" (:output r)
+                                  "error" (:error r)
+                                  "ms" (:ms r)})))))
 
 (defn- op-create [state-atom req]
   (let [{:keys [body error]} (json-body req)]
@@ -981,6 +1006,12 @@
     (cond
       (= parts ["health"])
       (if (= method :get) (op-health) (method-not-allowed))
+
+      (= parts ["yinbox"])
+      (if (= method :get) (op-yinbox) (method-not-allowed))
+
+      (= parts ["yinbox" "eval"])
+      (if (= method :post) (op-yinbox-eval req) (method-not-allowed))
 
       (= parts ["sessions"])
       (cond
