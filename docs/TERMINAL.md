@@ -1,5 +1,11 @@
 # dao.sandbox terminal — build contract
 
+> **Legacy backend.** This tab runs commands inside the session's **Docker sandbox container**
+> — it is part of the legacy CPython compatibility adapter, not the yin.box runtime. dao.sandbox
+> now links directly with [yin.box](https://github.com/cannotkenpute/yin-box) (Yin.VM, no Docker);
+> the terminal and this document remain only until the CPython backend is retired. See
+> [ARCHITECTURE.md](ARCHITECTURE.md).
+
 A terminal tab in the web IDE where a session's owner runs **basic Linux commands** and
 **installs packages from external sources**, executed inside the session's existing
 **Docker sandbox container** — never on the host.

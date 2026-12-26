@@ -50,21 +50,25 @@ it edits text files and sends `run`/`eval` requests. Which language executes the
 property of the runtime the box is wired to, not of the IDE. Adding a language means adding a
 yin.box frontend — the IDE does not change.
 
-## Transitional state — honest
+## Current state — yin.box is linked directly; Docker is legacy
 
-This repository currently still bundles the execution adapters that preceded yin.box:
+yin.box is now a direct dependency (`yinbox/yinbox` in `deps.edn`) and the IDE exposes a
+Docker-independent execution path through [`dao.sandbox.yinbox`](../src/dao/sandbox/yinbox.clj):
 
-- `resources/box.py` + `resources/guest.py` — CPython 3.12 in a Linux container, driven by
-  `docker` (the CPython path used by the web IDE).
-- `resources/term.py` — the terminal controller, also Docker-backed.
-- `src/dao/sandbox/{python,term}.clj` — the host-side code that shells out to those controllers.
-- `src/dao/sandbox/{engine,code,pyfront}.clj` and the `dao.sandbox.cli` — the Yang/Yin
-  expression frontend for the standalone CLI.
+- `python.box` (yin-box `resources/runtimes/python3/python.box`) is the `python3:core` image —
+  a `.box` manifest compiled by `:yang.python` and executed by Yin.VM.
+- `GET /api/yinbox` returns the runtime identity: engine `yin.vm`, semantic-abi
+  `yin-python3-v1`, image-version `0.2.1`, image-file `python.box`, and the compatibility matrix.
+- `POST /api/yinbox/eval` runs Python through Yin.VM — **no Docker, no CPython**. A program
+  outside the verified Yang subset (lists, assignment, loops, imports, mutable collections) is
+  reported as an explicit `unsupported Python feature` error, never silently run elsewhere.
 
-These are the **legacy adapter layer**. As yin.box matures they are retired and replaced by a
-single `yin.box` delegation path: an execution request becomes a yin.box manifest, and the
-response is a yin.box result. Nothing in the IDE's session/capability/lease/facts layer depends
-on *how* execution happens, so the swap is internal to the delegation boundary.
+Docker is **no longer the execution path** for the supported subset. The CPython container
+adapter (`resources/box.py` + `resources/guest.py`, `resources/term.py`,
+`src/dao/sandbox/{python,term}.clj`) is retained only as a **legacy compatibility backend** for
+Python the Yang frontend does not yet cover, and is retired as yin.box expands its semantics.
+Nothing in the IDE's session/capability/lease/facts layer depends on *how* execution happens,
+so the remaining swap is internal to the delegation boundary.
 
 ## What does not change
 

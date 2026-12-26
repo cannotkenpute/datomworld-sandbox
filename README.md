@@ -4,12 +4,14 @@ Write and run programs in a browser, and interact with a console or a Tkinter wi
 tab. **dao.sandbox is the IDE layer only**: it edits files, manages sessions, capabilities and
 leases, and sends each run to a **yin.box runtime** that performs the actual execution.
 
-> **Where execution happens.** Today the IDE delegates to a bundled CPython 3.12 runtime (a
-> Linux container) for full Python, and a Yang/Yin expression frontend for the standalone CLI.
-> These are the **legacy adapter** paths. The long-term execution plane is
-> [yin.box](https://github.com/cannotkenpute/yin-box) — the Docker-independent runtime whose
+> **Where execution happens.** dao.sandbox links **directly with
+> [yin.box](https://github.com/cannotkenpute/yin-box)** — the Docker-independent runtime whose
 > manifests drive *any* language frontend (Yin, Python, and later JavaScript, Lua, a Clojure
-> subset, Rust). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the split.
+> subset, Rust). The `python3:core` image is the `python.box` manifest, compiled by
+> `:yang.python` and executed by Yin.VM. **Docker is no longer the execution path**: the old
+> CPython-in-a-container adapter is retained only as a *legacy compatibility backend* for
+> Python the Yang frontend does not yet cover, and is being retired. See
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the split.
 
 [Datom.World](https://datom.world) manages session facts, capabilities, leases, and replay
 manifests. The browser frontend is plain HTML, CSS, and JavaScript served by http-kit. No Node
@@ -23,15 +25,17 @@ build or CDN is required.
 
 ## Quick start
 
-The server needs Linux, a JDK (21 recommended), the [Clojure CLI](https://clojure.org/guides/install_clojure), `/usr/bin/python3` (3.10+), and a Docker daemon accessible to the service account. Browser clients need none of these.
+The server needs Linux, a JDK (21 recommended) and the [Clojure CLI](https://clojure.org/guides/install_clojure). The yin.box runtime needs nothing else — execution is Yin.VM, no Docker. A Docker daemon and `/usr/bin/python3` (3.10+) are required **only** for the legacy CPython compatibility adapter (Tkinter, pygame, the Terminal tab). Browser clients need none of these.
 
 1. Clone this repository and obtain a compatible Datom.World engine checkout. In [deps.edn](deps.edn), change the machine-specific `datomworld/datomworld` dependency to `{:local/root "/absolute/path/to/datomworld"}`. The engine is not bundled.
-2. From the repository root, pull the pinned Python image. Build the optional Tk image **before** opening a GUI session.
-
+2. From the repository root, start the web server (yin.box runs on Yin.VM, no Docker):
+```sh
+clojure -M:web 8193
+```
+The legacy CPython adapter (only if you need full Python, Tkinter or the Terminal tab) additionally needs the pinned image and the Tk image:
 ```sh
 docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 docker build -t dao-python-tk:3.12 resources/tk  # optional: Tkinter
-clojure -M:web 8193
 ```
 
 3. Open [http://127.0.0.1:8193](http://127.0.0.1:8193). The IDE creates a session and remembers its credentials in browser storage. Check [the health endpoint](http://127.0.0.1:8193/api/health) if the page does not load. Omitting the port starts the web server on 8080.
@@ -125,6 +129,8 @@ Create a session with `POST /api/sessions` and a JSON body such as `{"name":"dem
 | Method | Path | Cap | Body | 200 response |
 |---|---|---|---|---|
 | GET | `/api/health` | — | — | `{ok:true, service:"dao-sandbox", time:ms}` |
+| GET | `/api/yinbox` | — | — | `{runtime:{runtime:"python3:core", engine:"yin.vm", semantic-abi, image-version, image-file:"python.box", compatibility}}` |
+| POST | `/api/yinbox/eval` | — | `{code}` | `{status:"ok"\|"error", value, valueText, output, error, ms}` — Yin.VM, no Docker |
 | POST | `/api/sessions` | — | `{name, cpuCores?, storageMb?}` | `{id, name, token}` |
 | GET | `/api/sessions` | — | — | `{sessions:[{id,name,status,files}]}` |
 | GET | `/api/sessions/:id` | read | — | `{session:{id,name,status,files,functions,lease:{state,remainingMs},sandbox:{mode,memoryMb,timeoutMs,cpuCores,storageMb,pythonActive}}, sources}` |
@@ -157,11 +163,13 @@ caller's, and it carries an optional `ttlSeconds` expiry. An eval that ran and f
 The repository has one responsibility — the IDE — and delegates execution to a runtime.
 
 - [web.clj](src/dao/sandbox/web.clj) serves the editor and JSON routes. [service.clj](src/dao/sandbox/service.clj) checks capabilities and leases and coordinates sessions.
-- Execution is delegated across a **runtime boundary**. The current (legacy) adapters are
-  [python.clj](src/dao/sandbox/python.clj) → the [host controller](resources/box.py) →
-  [guest.py](resources/guest.py) (CPython in a container), and [runtime.clj](src/dao/sandbox/runtime.clj) /
-  the [CLI](src/dao/sandbox/cli.clj) for the Yang/Yin expression frontend. These are being replaced
-  by a single `yin.box` delegation path — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- Execution is delegated across a **runtime boundary** to **yin.box**, now a direct dependency.
+  [yinbox.clj](src/dao/sandbox/yinbox.clj) adapts the `python3:core` runtime (the `python.box`
+  image, `:yang.python` → Yin.VM) and is served at `/api/yinbox` and `/api/yinbox/eval` — no
+  Docker, no CPython. The old CPython-in-a-container adapters ([python.clj](src/dao/sandbox/python.clj)
+  → the [host controller](resources/box.py) → [guest.py](resources/guest.py)) remain only as a
+  *legacy compatibility backend* for Python the Yang frontend does not yet cover. See
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - [runtime.clj](src/dao/sandbox/runtime.clj) records file and execution facts for the replay
   layer. Set up a session and run a program with:
 
