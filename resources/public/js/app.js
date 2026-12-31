@@ -364,6 +364,11 @@
       // Only clear the flag if the buffer still matches what we just saved.
       if (st.files && st.files[path] === source) delete dirty[path];
       setState({ dirty: dirty });
+      // A save is activity: renew the lease in the background (silently; a
+      // failed renew just means the connection is gone and the lease lapses).
+      if (SBX.lease && typeof SBX.lease.autoRenew === 'function') {
+        try { Promise.resolve(SBX.lease.autoRenew()).catch(function () {}); } catch (err) {}
+      }
       return true;
     }).catch(function (err) {
       var st = getState();

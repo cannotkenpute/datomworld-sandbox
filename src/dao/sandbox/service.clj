@@ -203,6 +203,7 @@
               0)]
     {:state (or st "unknown")
      :remainingMs (long rem)
+     :windowMs (long (or dur 0))
      :unlimited unlimited?}))
 
 (defn may-complete? [state sid bearer]

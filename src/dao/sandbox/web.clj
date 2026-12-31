@@ -1003,7 +1003,9 @@
 (defn- normalize-lease [l]
   (let [l (if (map? l) l {})]
     {"state" (or (status-str (:state l)) (status-str (:lease/state l)))
-     "remainingMs" (or (:remainingMs l) (:remaining-ms l) (:lease/remainingMs l) 0)}))
+     "remainingMs" (or (:remainingMs l) (:remaining-ms l) (:lease/remainingMs l) 0)
+     "windowMs" (or (:windowMs l) (:window-ms l) 0)
+     "unlimited" (boolean (:unlimited l))}))
 
 (defn- op-renew [state-atom sid token]
   (let [res (service-call state-atom 'op-renew [sid token])]
@@ -1029,7 +1031,9 @@
             l (normalize-lease lease)]
         (json-response 200 {"status" "ok"
                             "state" (get l "state")
-                            "remainingMs" (get l "remainingMs")})))))
+                            "remainingMs" (get l "remainingMs")
+                            "windowMs" (get l "windowMs")
+                            "unlimited" (get l "unlimited")})))))
 
 (defn- op-output [state-atom sid token]
   (let [res (service-call state-atom 'op-output [sid token])]
