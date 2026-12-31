@@ -104,6 +104,17 @@
   ([msg] {:status "error" :error msg})
   ([msg code] {:status "error" :error msg :code code}))
 
+(def ^:private yin-unsupported-re
+  "Yin.VM messages that mean the Python subset cannot compile/run the source
+  (rather than a user bug like a NameError or a timeout)."
+  #"(?i)unsupported (python feature|language construct)|No Yin\.VM module named|no Yin\.VM frontend")
+
+(defn- yin-unsupported?
+  "True when a Yin.VM evaluation error means the subset doesn't cover the
+  program — the signal to fall back to CPython."
+  [msg]
+  (boolean (and (string? msg) (re-find yin-unsupported-re msg))))
+
 (defn- norm-cap
   "Capability as a keyword; strings (\"sandbox/read\") are accepted too."
   [cap]
@@ -723,11 +734,32 @@
                 result (if isolated?
                          (iso-eval! worker {:source-path (or path "main.py") :expr (str code)})
                          {:status :error :error "Yin.VM worker unavailable; refusing in-process execution"})
-                data (eval-data result)
-                updated (-> s (assoc :last-touch now :last-result data)
-                            (cond-> isolated? (assoc :worker worker))
-                            (update :eval-output #(vec (take-last 512 (concat % (:output data))))))]
-            [(assoc-in state [:sessions (:id s)] updated) (ok data)])
+                ;; The Yin.VM Python subset is deliberately small (no loops,
+                ;; no list/tuple literals, only math/tkinter). Rather than
+                ;; failing the run, anything the subset cannot compile falls
+                ;; back to CPython; the session then stays on CPython.
+                fallback? (and (= :error (:status result))
+                               (yin-unsupported? (:error result)))
+                ;; On fallback this run is evaluated with CPython and the
+                ;; session records :runtime :cpython so later runs skip Yin.
+                [s' data]
+                (if fallback?
+                  (let [s0 (assoc s :python-name (or (:python-name s)
+                                                     (str "dao-py-" (UUID/randomUUID))))
+                        [s1 res] (py/evaluate s0 (str code) path)
+                        out (vec (or (:output res) []))]
+                    [(-> s1 (assoc :runtime :cpython
+                                   :last-touch now
+                                   :last-result (eval-data res)
+                                   :fallback-from (or (:fallback-from s1) :yin))
+                         (update :eval-output #(into (vec %) out)))
+                     (assoc (eval-data res) :runtime "cpython")])
+                  (let [d (eval-data result)]
+                    [(-> s (assoc :last-touch now :last-result d)
+                         (cond-> isolated? (assoc :worker worker))
+                         (update :eval-output #(vec (take-last 512 (concat % (:output d))))))
+                     d]))]
+            [(assoc-in state [:sessions (:id s)] (assoc s' :id (:id s))) (ok data)])
 
           (= path "requirements.txt") [state (err "Run a Python file instead of requirements.txt")]
           (py/needed? s (str code))
