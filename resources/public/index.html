@@ -26,6 +26,7 @@
         <button id="btn-run" class="btn primary" type="button" title="Run active file (Ctrl/Cmd+Enter)">Run</button>
         <button id="btn-snapshot" class="btn" type="button" title="Create / restore snapshots">Snapshot</button>
         <button id="btn-share" class="btn" type="button" title="Share this session">Share</button>
+        <button id="btn-providers" class="btn" type="button" title="Resource providers — nodes and available compute" aria-label="Resource providers">Resource providers</button>
         <button id="btn-settings" class="btn" type="button" title="Settings — env vars, model endpoint, runtime" aria-label="Settings">⚙</button>
       </div>
     </header>
@@ -110,9 +111,30 @@
         <h2 id="session-title">New session</h2>
         <p>This browser will reopen the new session instead of the current one. Files won’t carry over.</p>
         <label class="field">Session name<input name="sessionName" type="text" placeholder="Untitled" autofocus /></label>
-        <label class="field">CPU cores (1–4)<input name="cpuCores" type="number" required min="1" max="4" value="1" /></label>
-        <label class="field">Storage (16–256 MiB)<input name="storageMb" type="number" required min="16" max="256" value="64" /></label>
+        <span class="field-label" id="session-contract-label">Resource contract</span>
+        <div id="session-contract-list" class="contract-list" role="listbox" aria-labelledby="session-contract-label"></div>
+        <label class="sr-only">Pick a contract
+          <select name="contract" id="session-contract">
+            <option value="small">Small — 64 MiB disk · 192 MiB RAM · 3 s turn</option>
+          </select>
+        </label>
+        <p class="contract-terms muted" id="session-contract-terms">64 MiB disk · 192 MiB RAM · 3 s turn</p>
+        <details id="session-advanced">
+          <summary>Advanced</summary>
+          <label class="field">CPU cores (1–4)<input name="cpuCores" type="number" required min="1" max="4" value="1" /></label>
+          <label class="field">Storage (16–1024 MiB)<input name="storageMb" type="number" required min="16" max="1024" value="64" /></label>
+          <label class="field">Memory (32–4096 MiB)<input name="memoryMb" type="number" required min="32" max="4096" value="192" /></label>
+          <label class="field">Turn timeout (ms)<input name="timeoutMs" type="number" required min="100" max="120000" value="3000" /></label>
+        </details>
         <p>Save your work before the session expires.</p>
+        <details id="session-master">
+          <summary>Master key (development)</summary>
+          <label class="field">Private key
+            <input name="masterKey" id="session-master-key" type="password" autocomplete="off"
+                   placeholder="Paste the dev master private key" spellcheck="false" />
+          </label>
+          <p class="contract-terms muted">Entering the dev master private key unlocks unlimited lease tenure for this session. Development only.</p>
+        </details>
         <p id="session-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn" id="session-cancel">Cancel</button>
@@ -131,6 +153,7 @@
 
   <!-- classic scripts, exact order per docs/WEB.md §3 -->
   <script src="/js/store.js"></script>
+  <script src="/js/crypto.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/editor.js"></script>
   <script src="/js/files.js"></script>
@@ -143,6 +166,7 @@
   <script src="/js/share.js"></script>
   <script src="/js/lease.js"></script>
   <script src="/js/settings.js"></script>
+  <script src="/js/providers.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

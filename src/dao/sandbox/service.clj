@@ -33,7 +33,8 @@
             [dao.sandbox.shibi :as shibi]
             [dao.sandbox.facts :as facts]
             [dao.sandbox.snapshot :as snap]
-            [dao.sandbox.jing :as jing])
+            [dao.sandbox.jing :as jing]
+            [dao.sandbox.master :as master])
   (:import (java.util UUID)))
 
 ;; ---------------------------------------------------------------------------
@@ -188,18 +189,21 @@
 
 (defn- lease-info
   "Lease status at `now`: {:state \"granted\"|\"reclaimed\"|\"released\"|\"unknown\"
-  :remainingMs n}. remainingMs = max(0, renewed-at + duration-ms - now) when the
-  lease is granted, 0 otherwise."
+  :remainingMs n :unlimited bool}. remainingMs = max(0, renewed-at + duration-ms
+  - now) when the lease is granted and time-bound; 0 otherwise. A lease with a
+  nil duration (master-unlocked) is unlimited: :unlimited true, remainingMs 0."
   [sbx now]
   (let [st (rt/lease-state sbx now)
         l (get-in (:sandbox/lease-book sbx) [:leases (:sandbox/lease sbx)])
         dur (:lease/duration-ms l)
         renewed (:lease/renewed-at l)
+        unlimited? (and (= "granted" st) (nil? dur))
         rem (if (and (= "granted" st) (some? dur) (some? renewed) (some? now))
               (max 0 (- (+ (long renewed) (long dur)) (long now)))
               0)]
     {:state (or st "unknown")
-     :remainingMs (long rem)}))
+     :remainingMs (long rem)
+     :unlimited unlimited?}))
 
 (defn may-complete? [state sid bearer]
   (let [now (now-ms)
@@ -229,8 +233,12 @@
      :sandbox {:mode (cond python? "cpython" (= :yin (:runtime session)) (if (box/selected?) "python.box" "yin.vm") :else mode)
                :cpuCores (:cpuCores session 1) :storageMb (:storageMb session 64)
                :pythonActive (boolean (and (:python-active session) (= "open" (:status session))))
-               :memoryMb (if python? 768 (long (or (:memory-mb opts) worker-memory-mb)))
-               :timeoutMs (if python? 10000 (long (or (:timeout-ms opts) worker-timeout-ms)))}}))
+               :memoryMb (if python? 768 (long (or (:memoryMb session) (:memory-mb opts) worker-memory-mb)))
+               :timeoutMs (if python? 10000 (long (or (:timeoutMs session) (:timeout-ms opts) worker-timeout-ms)))
+               :contract (:contract session)
+               :contractAddress (:contract-address session)
+               :contractExpiresAt (:contract-expires-at session)
+               :master (boolean (:master session))}}))
 
 ;; ---------------------------------------------------------------------------
 ;; lifecycle helpers
@@ -296,10 +304,25 @@
 ;; ---------------------------------------------------------------------------
 ;; list / create
 
+(defn master-unlocked?
+  "True when the request carries the development master key and the process
+  has that key configured (DAO_SANDBOX_MASTER_KEY). The bearer proves the
+  holder; `master` in the request body names the private key being entered.
+  A matching private key unlocks unlimited tenure for the new session."
+  [opts]
+  (let [entered (or (:masterKey opts) (:master opts))]
+    (master/unlocked? entered)))
+
+(defn- unlimited-lease?
+  [opts]
+  (boolean (master-unlocked? opts)))
+
 (defn op-create
   "Create a session: runtime sandbox + isolation worker + owner token (all caps,
   grantee = session id). opts: {:name \"Untitled\"} plus optional test-friendly
-  :now, :lease-duration-ms, :lease-max-tenure-ms, :dir.
+  :now, :lease-duration-ms, :lease-max-tenure-ms, :dir, and :masterKey (the
+  development master private key; when it matches the configured key the
+  session's lease never lapses or expires).
   Returns data {:id :name :token}."
   [state {:keys [name now lease-duration-ms lease-max-tenure-ms dir] :as opts}]
   (let [now (long (or now (now-ms)))
@@ -308,10 +331,19 @@
         sname (if (str/blank? (str name)) "Untitled" (str name))
         base-dir (or dir (str (System/getProperty "java.io.tmpdir")
                               "/dao-sandbox-" id "-" now))
+        mem-mb (long (or (:memoryMb opts) worker-memory-mb))
+        turn-ms (long (or (:timeoutMs opts) worker-timeout-ms))
         worker-opts {:name id :dir base-dir
-                     :memory-mb worker-memory-mb :timeout-ms worker-timeout-ms}
-        lease-dur (long (or lease-duration-ms default-lease-duration-ms))
-        lease-tenure (long (or lease-max-tenure-ms default-lease-max-tenure-ms))
+                     :memory-mb mem-mb :timeout-ms turn-ms}
+        master? (unlimited-lease? opts)
+        ;; A master-unlocked session carries no silence window and no tenure
+        ;; cap — the lease layer reads nil as "never" (see dao.sandbox.lease).
+        lease-dur (if master?
+                    :none
+                    (long (or (:ttlMs opts) lease-duration-ms default-lease-duration-ms)))
+        lease-tenure (if master?
+                       :none
+                       (long (or lease-max-tenure-ms default-lease-max-tenure-ms)))
         cores (get opts :cpuCores 1)
         storage (get opts :storageMb 64)
         created (try
@@ -333,6 +365,11 @@
                :name sname
                :token (:token created)
                :cpuCores cores :storageMb storage
+               :memoryMb mem-mb :timeoutMs turn-ms
+               :contract (:contract opts)
+               :contract-address (:contract-address opts)
+               :contract-expires-at (:contract-expires-at opts)
+               :master (boolean master?)
                :runtime (:runtime opts)
                :python-name (str "dao-py-" (UUID/randomUUID))
                :sandbox (:sbx created)

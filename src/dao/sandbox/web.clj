@@ -51,6 +51,9 @@
     [clojure.string :as str]
     [dao.sandbox.serve :as serve]
     [dao.sandbox.completion :as completion]
+    [dao.sandbox.contracts :as contracts]
+    [dao.sandbox.master :as master]
+    [dao.sandbox.vault :as vault]
     [dao.sandbox.yinbox :as yinbox]
     [org.httpkit.server :as http])
   (:import
@@ -200,6 +203,25 @@
       (not (str/blank? from-header)) from-header
       (not (str/blank? from-query)) from-query
       :else nil)))
+
+(def ^:private sandbox-key-header "x-sandbox-key")
+
+(defn- key-of
+  "The AES-256 file-vault key from the `X-Sandbox-Key` request header: 32 bytes
+   decoded from base64, or nil when the header is absent/blank/not a 32-byte
+   key. Never throws."
+  [req]
+  (let [raw (or (get-in req [:headers sandbox-key-header])
+                (get-in req [:headers "X-Sandbox-Key"]))]
+    (when (and (string? raw) (not (str/blank? raw)))
+      (vault/parse-key raw))))
+
+(defn- vault-safe
+  "Run a vault write/delete op, swallowing any failure: the vault is the durable
+   sealed copy, but a vault hiccup must never fail the running session (which
+   already has the file in RAM)."
+  [f & args]
+  (try (apply f args) (catch Throwable _ nil)))
 
 
 ;; =============================================================================
@@ -482,6 +504,15 @@
                       "service" "dao-sandbox"
                       "time" (System/currentTimeMillis)}))
 
+(defn- op-master
+  "GET /api/master — whether the development master key is enabled on this
+  process, and its public key. Never returns the private key."
+  []
+  (json-response 200 {"status" "ok"
+                      "enabled" (master/enabled?)
+                      "publicKey" (master/public-key-of (master/configured-key))
+                      "note" "development master key: unlimited tenure unlock"}))
+
 (defn- op-yinbox
   "GET /api/yinbox — the yin.box python3:core runtime identity (non-Docker)."
   []
@@ -506,11 +537,83 @@
                                   "error" (:error r)
                                   "ms" (:ms r)})))))
 
+(defn- op-contracts
+  "GET /api/contracts — the resource-contract catalogue the IDE offers:
+  the provider's live list when DAO_SANDBOX_PROVIDER answers, else the
+  built-in one. Each contract carries its address and expiry."
+  []
+  (let [{:keys [source contracts address]} (contracts/catalogue)]
+    (json-response 200 {"status" "ok"
+                        "source" source
+                        "address" address
+                        "contracts" contracts})))
+
+(defn- op-providers
+  "GET /api/providers — the resource providers the IDE knows about, each with
+  its node identity, live capacity and contracts. A provider node's own report
+  passes through when DAO_SANDBOX_PROVIDER answers, else the built-in
+  catalogue is described as the one local provider."
+  []
+  (let [{:keys [source providers]} (contracts/providers)]
+    (json-response 200 {"status" "ok"
+                        "source" source
+                        "providers" providers})))
+
+(defn- warm-session-from-vault
+  "Best-effort: after a session is created, restore the files its vault holds
+   (decrypted with the request's `X-Sandbox-Key`) into the in-memory sandbox so
+   Run/eval can execute them. A path that does not decrypt (wrong key, tampered
+   envelope) or a service failure is skipped silently; a session with no vault
+   (or a request with no key) is a no-op."
+  [state-atom sid token key]
+  (when (and key (string? sid) (not (str/blank? sid)))
+    (doseq [p (try (vault/list-paths sid) (catch Throwable _ []))]
+      (let [src (try (vault/read-file sid p key) (catch Throwable _ nil))]
+        (when (string? src)
+          (try (service-call state-atom 'op-put-file [sid p src token])
+               (catch Throwable _ nil)))))))
+
 (defn- op-create [state-atom req]
-  (let [{:keys [body error]} (json-body req)]
+  (let [{:keys [body error]} (json-body req)
+        key (key-of req)]
     (if error
       (err-response 400 "bad_request" error)
-      (ok-response (service-call state-atom 'op-create [(assoc (select-keys body [:name :cpuCores :storageMb]) :runtime :yin)])))))
+      (let [picked (contracts/find-contract (:contract body))
+            cl (fn [v lo hi] (-> v long (max lo) (min hi)))
+            ;; The development master key: entering the matching private key
+            ;; (body.master or body.masterKey) unlocks unlimited tenure for
+            ;; the session (see dao.sandbox.master).
+            entered (or (:master body) (:masterKey body))
+            master? (master/unlocked? entered)
+            terms (if picked (contracts/terms picked) {})
+            opts0 (merge terms body {:contract (:contract body)})
+            opts (cond-> opts0
+                   (:cpuCores opts0) (update :cpuCores #(cl % 1 4))
+                   (:storageMb opts0) (update :storageMb #(cl % 16 4096)))]
+        (cond
+          (and (not (str/blank? (str (:contract body)))) (not picked))
+          (err-response 400 "bad_request" (str "unknown contract: " (:contract body)))
+
+          (and picked (contracts/expired? picked) (not master?))
+          (err-response 410 "expired" (str "contract expired: " (:id picked)))
+
+          :else
+          (let [res (service-call state-atom 'op-create
+                                  [(assoc opts
+                                          :contract (or (:contract picked) (:contract body))
+                                          :contract-address (:address picked)
+                                          :contract-expires-at (:expiresAt picked)
+                                          :masterKey (when master? entered)
+                                          :master (boolean master?)
+                                          :runtime :yin)])]
+            ;; Warm the new session from its sealed vault, when the request
+            ;; carries a key. Only for a successful create.
+            (when-not (error-result? res)
+              (let [d (res-data res)
+                    sid (:id d)
+                    token (:token d)]
+                (warm-session-from-vault state-atom sid token key)))
+            (ok-response res)))))))
 
 (defn- op-list [state-atom]
   (let [res (service-call state-atom 'op-list [])]
@@ -568,7 +671,8 @@
   (and (string? p) (safe-rel-path? p)))
 
 (defn- op-put-file [state-atom sid fpath token req]
-  (let [{:keys [body error]} (json-body req)]
+  (let [{:keys [body error]} (json-body req)
+        key (key-of req)]
     (cond
       error (err-response 400 "bad_request" error)
       (not (valid-file-path? fpath)) (err-response 400 "bad_request" "invalid path")
@@ -578,9 +682,15 @@
         (cond
           (= res ::unavailable) (unavailable)
           (error-result? res) (error-response res)
-          :else (let [d (res-data res)]
+          :else (let [d (res-data res)
+                      p (or (:path d) fpath)]
+                  ;; The sandbox keeps the plaintext in RAM for Run/eval; the
+                  ;; durable vault copy is sealed under the request's key. No
+                  ;; key header -> no vault write (behavior unchanged).
+                  (when key
+                    (vault-safe vault/write-file! sid p (:source body) key))
                   (json-response 200 {"status" "ok"
-                                      "path" (or (:path d) fpath)})))))))
+                                      "path" p})))))))
 
 (defn- op-delete-file [state-atom sid fpath token]
   (if-not (valid-file-path? fpath)
@@ -589,7 +699,29 @@
       (cond
         (= res ::unavailable) (unavailable)
         (error-result? res) (error-response res)
-        :else (json-response 200 {"status" "ok" "deleted" true "path" fpath})))))
+        :else (do (vault-safe vault/delete-file! sid fpath)
+                  (json-response 200 {"status" "ok" "deleted" true "path" fpath}))))))
+
+(defn- op-purge-files
+  "POST /api/sessions/:id/purge — delete every host-side (vault) copy of this
+  session's files. The user's browser holds the only key, so purging the
+  ciphertext makes the files unrecoverable. Also clears the in-RAM sandbox
+  files so the session is truly empty afterwards. Cap: :sandbox/write."
+  [state-atom sid token]
+  (let [res (service-call state-atom 'op-get [sid token])]
+    (cond
+      (= res ::unavailable) (unavailable)
+      (error-result? res) (error-response res)
+      :else
+      (let [paths (try (vault/list-paths sid) (catch Throwable _ []))
+            purged (try (vault/purge-session! sid) (catch Throwable _ false))]
+        (doseq [p paths]
+          (try (service-call state-atom 'op-delete-file [sid p token])
+               (catch Throwable _ nil)))
+        (json-response 200 {"status" "ok"
+                            "purged" true
+                            "files" (count paths)
+                            "vaultGone" (boolean purged)})))))
 
 (defn- op-rename-file [state-atom sid fpath token req]
   (let [{:keys [body error]} (json-body req)
@@ -608,23 +740,49 @@
                   (json-response 200 {"status" "ok"
                                       "path" (or (:path d) to)})))))))
 
-(defn- op-get-file [state-atom sid fpath token]
+(defn- op-get-file
+  "GET /api/sessions/:id/files/:path.
+
+  When the request carries a valid `X-Sandbox-Key` the response is derived
+  from the sealed vault entry: the file is decrypted with that key, and a
+  key that does not decrypt the sealed copy gets an error (never another
+  key's plaintext). Without a key header the legacy in-RAM plaintext is
+  returned (backwards compatible)."
+  [state-atom sid fpath token req]
   (if-not (valid-file-path? fpath)
     (err-response 400 "bad_request" "invalid path")
-    (let [res (service-call state-atom 'op-get-file [sid fpath token])]
+    (let [res (service-call state-atom 'op-get-file [sid fpath token])
+          key (key-of req)]
       (cond
         (= res ::unavailable) (unavailable)
         (error-result? res) (error-response res)
         :else
         (let [d (res-data res)
-              source (cond
-                       (string? (:source res)) (:source res)
-                       (string? (:source d)) (:source d)
-                       (string? d) d
-                       :else nil)]
-          (json-response 200 {"status" "ok"
-                              "path" (or (:path d) (:path res) fpath)
-                              "source" source}))))))
+              mem (cond
+                    (string? (:source res)) (:source res)
+                    (string? (:source d)) (:source d)
+                    (string? d) d
+                    :else nil)
+              sealed (when key (try (vault/read-file sid fpath key) (catch Throwable _ nil)))]
+          (if key
+            ;; Keyed read: only the sealed copy decrypts for this key. If the
+            ;; sealed entry exists but does not open (wrong key), refuse; if no
+            ;; sealed entry exists at all, fall back to the in-RAM copy only
+            ;; when the vault has no record of the path (legacy plaintext).
+            (cond
+              (some? sealed)
+              (json-response 200 {"status" "ok"
+                                  "path" (or (:path d) (:path res) fpath)
+                                  "source" sealed})
+              (contains? (set (try (vault/list-paths sid) (catch Throwable _ []))) fpath)
+              (err-response 403 "denied" "wrong key: sealed file does not decrypt with this key")
+              :else
+              (json-response 200 {"status" "ok"
+                                  "path" (or (:path d) (:path res) fpath)
+                                  "source" mem}))
+            (json-response 200 {"status" "ok"
+                                "path" (or (:path d) (:path res) fpath)
+                                "source" mem})))))))
 
 (defn- eval-response
   "Eval/run shaping. 403/404 when the service refused auth or the session is
@@ -1015,6 +1173,15 @@
       (= parts ["yinbox" "eval"])
       (if (= method :post) (op-yinbox-eval req) (method-not-allowed))
 
+      (= parts ["contracts"])
+      (if (= method :get) (op-contracts) (method-not-allowed))
+
+      (= parts ["providers"])
+      (if (= method :get) (op-providers) (method-not-allowed))
+
+      (= parts ["master"])
+      (if (= method :get) (op-master) (method-not-allowed))
+
       (= parts ["sessions"])
       (cond
         (= method :get) (op-list state-atom)
@@ -1041,7 +1208,7 @@
         (cond
           (= method :get) (if (str/blank? fpath)
                             (not-found)
-                            (op-get-file state-atom sid fpath token))
+                            (op-get-file state-atom sid fpath token req))
           (= method :put) (op-put-file state-atom sid fpath token req)
           (= method :delete) (if (str/blank? fpath)
                                (not-found)
@@ -1095,6 +1262,9 @@
 
           (= action "output")
           (if (= method :get) (op-output state-atom sid token) (method-not-allowed))
+
+          (= action "purge")
+          (if (= method :post) (op-purge-files state-atom sid token) (method-not-allowed))
 
           (= action "terminal")
           (if (= method :post) (term-op-terminal state-atom sid token req) (method-not-allowed))

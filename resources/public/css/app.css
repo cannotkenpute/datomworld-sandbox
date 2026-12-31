@@ -1165,6 +1165,27 @@ input[type="text"], input[type="search"], input[type="url"], input[type="number"
 }
 .modal-card .snapshot-meta,
 .modal-card .muted { color: var(--muted); font-family: var(--sans); font-size: 11.5px; }
+#session-dialog .contract-terms { margin: 0; font-size: 12px; }
+#session-dialog .field-label { font-size: 13px; color: var(--text); }
+.contract-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+.contract-card {
+  display: flex; flex-direction: column; gap: 3px; align-items: stretch;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer;
+  font-family: var(--sans); font-size: 12px; line-height: 1.35;
+}
+.contract-card:hover { border-color: var(--accent-2); }
+.contract-card.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--panel); }
+.contract-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.contract-card .cc-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.contract-card .cc-name { font-weight: 600; font-size: 13px; }
+.contract-card .cc-addr { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.contract-card .cc-res { color: var(--text); }
+.contract-card .cc-exp { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+#session-advanced { display: flex; flex-direction: column; gap: 8px; }
+#session-advanced > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+#session-advanced[open] > summary { margin-bottom: 2px; }
 .modal-card .snapshot-restore { flex: 0 0 auto; }
 .modal-card li.snapshot-empty {
   display: block;
@@ -1461,3 +1482,109 @@ body.reclaimed #console-panel,
    author display rules would otherwise beat the UA [hidden] default */
 #console-panel .repl-row[hidden],
 #console-panel #console-output[hidden] { display: none !important; }
+
+/* ── resource providers modal ─────────────────────────────────────────── */
+.provider-modal { width: min(640px, 94vw); }
+
+.provider-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.provider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.provider-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.provider-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.provider-capacity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 12px;
+}
+
+.provider-capacity .cap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cap-label {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cap-value {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.provider-contracts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-contracts li {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.provider-empty,
+.provider-error {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* aliases for the class names providers.js actually emits */
+.provider-label { font-weight: 600; font-size: 13px; color: var(--text); }
+.provider-capacity .provider-cap { display: flex; flex-direction: column; gap: 1px; }
+.provider-capacity .provider-cap-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.provider-capacity .provider-cap-value { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+.provider-contracts-empty,
+.provider-message { font-size: 12px; color: var(--muted); }
+.provider-contracts li.provider-contract { align-items: baseline; }
+.provider-contract-address { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.provider-meta-label { color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.provider-meta-value { color: var(--text); }
+/* provider cards inside .modal-body keep their own spacing; don't inherit the
+   modal list-row chrome (border/padding/panel) on contract rows */
+.modal-card .provider-contracts li.provider-contract {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  font-size: 11px;
+  gap: 4px 10px;
+}
+
+.provider-modal .provider-contracts { gap: 4px; }

@@ -26,6 +26,7 @@
   var TEMPLATE_FILE = 'main.py';
   var TEMPLATE_MAIN_PY = 'def square(x): return x * x\nprint(square(6))\n';
   var SAVE_DEBOUNCE_MS = 800;
+  var AUTOSAVE_MS = 5000;        // periodic autosave tick for dirty files
 
   // Module-level wiring flags / transient state.
   var booting = false;
@@ -34,10 +35,39 @@
   var globalWired = false;
   var canWrite = true;           // token carries :sandbox/write (unknown caps -> true)
   var saveTimers = {};           // path -> timeout id (pending debounced PUT)
+  var autosaveTimer = null;      // setInterval id for the 5s autosave tick
   var pendingRun = false;        // a flush-then-run is in flight
   var lastActiveFile = null;     // for the editor sync safety net
   var lastOutlineRef = null;     // last store.functions array rendered
   var unsubscribes = [];
+  var warnedInsecure = false;    // one-shot console warning for non-https
+
+  // ---------------------------------------------------------------------------
+  // Client encryption key (cookie: sbx_key)
+  // ---------------------------------------------------------------------------
+  //
+  // The key lives in an httpOnly-less cookie managed by crypto.js; it is never
+  // written to localStorage. localStorage keeps only { id, token }.
+
+  function ensureKey() {
+    var c = SBX.crypto;
+    if (!c) return null;
+    if (c.available === false && !warnedInsecure) {
+      warnedInsecure = true;
+      if (global.console && global.console.warn) {
+        global.console.warn('[SBX.app] Insecure context (http): the page cannot call WebCrypto; '
+          + 'the file key is still generated and files are still sealed at rest by the server.');
+      }
+    }
+    if (typeof c.ensureKey === 'function') {
+      try {
+        var res = c.ensureKey();
+        if (res && typeof res.catch === 'function') res.catch(function () { /* logged by crypto.js */ });
+        return res;
+      } catch (err) { /* crypto.js missing/misconfigured never blocks boot */ }
+    }
+    return null;
+  }
 
   // ---------------------------------------------------------------------------
   // Tiny helpers
@@ -379,6 +409,26 @@
     scheduleSave(path);
   }
 
+  // Ctrl/Cmd+S: stop the debounce, save the active file right now, and say so.
+  function requestSave() {
+    var s = getState();
+    if (s.readOnly === true || !canWrite) {
+      toast('Read-only share — saving is disabled', 'error');
+      return Promise.resolve(null);
+    }
+    var path = s.activeFile;
+    if (!path) return Promise.resolve(null);
+    // Cancel any pending debounce for this path so it doesn't double-PUT.
+    if (saveTimers[path]) {
+      global.clearTimeout(saveTimers[path]);
+      delete saveTimers[path];
+    }
+    return saveFile(path).then(function (ok) {
+      if (ok) toast('Saved ' + path);
+      return ok;
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Running (Run button / Ctrl+Enter): flush pending saves, then runner.runActiveFile
   // ---------------------------------------------------------------------------
@@ -423,8 +473,82 @@
     var create = $('session-create');
     var cancel = $('session-cancel');
     var error = $('session-error');
+    var select = $('session-contract');
+    var terms = $('session-contract-terms');
+    var list = $('session-contract-list');
+    var contractList = [];
+    var contractFor = function (id) {
+      for (var i = 0; i < contractList.length; i++) {
+        if (contractList[i].id === id) return contractList[i];
+      }
+      return null;
+    };
+    var stamp = function (ms) {
+      if (typeof ms !== 'number' || !ms) return '';
+      var d = new Date(ms);
+      return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+    };
+    var describe = function (c) {
+      return c.cpuCores + ' CPU · ' + c.storageMb + ' MiB disk · ' + c.memoryMb + ' MiB RAM · '
+        + (c.timeoutMs >= 1000 ? (c.timeoutMs / 1000) + ' s' : c.timeoutMs + ' ms') + ' turn';
+    };
+    var syncTerms = function () {
+      var c = contractFor(select.value);
+      if (!terms) return;
+      if (!c) { terms.textContent = ''; return; }
+      terms.textContent = describe(c) + ' · expires ' + stamp(c.expiresAt);
+    };
+    var renderCards = function () {
+      if (!list) return;
+      list.innerHTML = '';
+      contractList.forEach(function (c) {
+        var card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'contract-card' + (c.id === select.value ? ' picked' : '');
+        card.setAttribute('aria-pressed', c.id === select.value ? 'true' : 'false');
+        card.innerHTML =
+          '<span class="cc-head"><span class="cc-name">' + esc(c.name) + '</span>'
+          + '<span class="cc-addr">' + esc(c.address || '') + '</span></span>'
+          + '<span class="cc-res">' + esc(describe(c)) + '</span>'
+          + '<span class="cc-exp">expires ' + esc(stamp(c.expiresAt)) + '</span>';
+        card.onclick = function () {
+          select.value = c.id;
+          syncTerms();
+          renderCards();
+        };
+        list.appendChild(card);
+      });
+    };
+    var esc = function (s) {
+      return String(s === undefined || s === null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    };
+    var loadContracts = function () {
+      if (!SBX.api || typeof SBX.api.listContracts !== 'function') return;
+      Promise.resolve(SBX.api.listContracts()).then(function (res) {
+        var arr = res && res.contracts;
+        if (!Array.isArray(arr) || !arr.length) return;
+        contractList = arr;
+        var current = select.value;
+        select.innerHTML = '';
+        arr.forEach(function (c) {
+          var opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = c.name + ' — ' + c.storageMb + ' MiB disk · ' + c.memoryMb + ' MiB RAM';
+          select.appendChild(opt);
+        });
+        if (contractFor(current)) select.value = current;
+        syncTerms();
+        renderCards();
+      }).catch(function () { /* keep the default option */ });
+    };
     open.disabled = false;
-    open.onclick = function () { error.hidden = true; dialog.showModal(); };
+    open.onclick = function () {
+      error.hidden = true;
+      loadContracts();
+      dialog.showModal();
+    };
+    select.onchange = function () { syncTerms(); renderCards(); };
     cancel.onclick = function () { dialog.close(); };
     dialog.oncancel = function (ev) { if (create.disabled) ev.preventDefault(); };
     form.onsubmit = async function (ev) {
@@ -436,10 +560,20 @@
         await flushSaves();
         if (Object.keys(getState().dirty || {}).length) throw new Error('Save your edits before switching sessions.');
         var fields = form.elements;
-        var created = await SBX.api.createSession(fields.sessionName.value.trim(), {
-          cpuCores: fields.cpuCores.valueAsNumber,
-          storageMb: fields.storageMb.valueAsNumber
-        });
+        var advanced = $('session-advanced');
+        var picked = contractFor(select.value);
+        var options = { contract: select.value };
+        if (advanced && advanced.open) {
+          options.cpuCores = fields.cpuCores.valueAsNumber;
+          options.storageMb = fields.storageMb.valueAsNumber;
+          options.memoryMb = fields.memoryMb.valueAsNumber;
+          options.timeoutMs = fields.timeoutMs.valueAsNumber;
+        } else if (picked) {
+          options = { contract: picked.id };
+        }
+        var masterKey = fields.masterKey && fields.masterKey.value ? fields.masterKey.value.trim() : '';
+        if (masterKey) { options.masterKey = masterKey; }
+        var created = await SBX.api.createSession(fields.sessionName.value.trim(), options);
         writeSaved(created);
         var saved = readSaved();
         if (!saved || saved.id !== created.id) throw new Error('Enable browser storage to switch sessions.');
@@ -474,6 +608,29 @@
       if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
       requestRun();
     }, true);
+
+    // Ctrl/Cmd+S anywhere: save the active file immediately (no page reload).
+    doc.addEventListener('keydown', function (ev) {
+      if (!ev || ev.defaultPrevented) return;
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey) return;
+      var k = ev.key;
+      if (!(k === 's' || k === 'S' || ev.keyCode === 83)) return;
+      if (typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      requestSave();
+    }, true);
+
+    // Autosave: every 5s, flush any file that is still dirty.
+    if (!autosaveTimer) {
+      autosaveTimer = global.setInterval(function () {
+        var s = getState();
+        var dirty = s.dirty || {};
+        var paths = Object.keys(dirty).filter(function (p) { return dirty[p] === true; });
+        if (!paths.length) return;
+        if (s.readOnly === true || !canWrite) return;
+        paths.forEach(function (p) { saveFile(p); });
+      }, AUTOSAVE_MS);
+    }
 
     // #btn-run: same treatment (capture phase on document beats runner.js's
     // own click listener, which would otherwise run the stale server copy).
@@ -663,6 +820,7 @@
     callInit('share');
     callInit('lease');
     callInit('settings');
+    callInit('providers');
 
     renderOutline(functions);
     lastOutlineRef = functions;
@@ -708,6 +866,10 @@
       return;
     }
 
+    // 0. Cookie key: create sbx_key on first visit before touching localStorage,
+    //    so the key never has to be (and is not) stored in localStorage.
+    ensureKey();
+
     // 1. Credentials: shared link -> localStorage -> new session.
     var qs = parseQuery();
     var creds = null;
@@ -730,6 +892,7 @@
         var created = await ap.createSession('Untitled');
         creds = { id: created.id, token: created.token || null };
         writeSaved(creds);
+        ensureKey();
       } catch (err) {
         booting = false;
         fatal('Could not create a session: ' + errMsg(err));
@@ -755,6 +918,7 @@
           var fresh = await ap.createSession('Untitled');
           creds = { id: fresh.id, token: fresh.token || null };
           writeSaved(creds);
+          ensureKey();
           if (typeof ap.setSession === 'function') ap.setSession(creds.id, creds.token || undefined);
           setState({ sessionId: creds.id, token: creds.token || null });
           data = await ap.getSession();

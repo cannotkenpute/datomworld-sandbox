@@ -67,6 +67,51 @@
     if (kind === 'error' && window.console) console.warn('[files] ' + msg);
   }
 
+  // ---- cookie-key status -------------------------------------------------------
+  //
+  // Files are sealed at rest by the server (X-Sandbox-Key header); the API still
+  // hands back plaintext sources, so nothing here encrypts. What we do own is the
+  // UX for the key being gone: clearing cookies mid-session leaves files that the
+  // server can no longer verify as belonging to us. Warn once per page load.
+
+  var MISSING_KEY_MSG = 'Encryption key cookie missing \u2014 this session\u2019s files cannot be verified as yours. New sessions create a fresh key.';
+
+  var keyWarned = false;        // one-shot toast per page load
+  var lastKeyStatus = null;     // last reported status, so we warn once per transition
+
+  // Returns 'missing' | 'no-session' | 'present'. Never creates a key —
+  // crypto.js owns that, and files.js must not touch the encryption contract.
+  function keyStatus() {
+    var state = getState();
+    if (!state || !state.sessionId) return 'no-session';
+    var c = SBX.crypto;
+    if (!c || typeof c.getKey !== 'function') return 'missing';
+    try {
+      var k = c.getKey();
+      return (typeof k === 'string' && k !== '') ? 'present' : 'missing';
+    } catch (e) {
+      return 'missing';
+    }
+  }
+
+  // Reflect key state on #sidebar's title (tooltip only, no new DOM).
+  function displayKeyStatus() {
+    var status = keyStatus();
+    var sidebar = document.getElementById('sidebar');
+    if (sidebar) {
+      if (status === 'missing') sidebar.title = MISSING_KEY_MSG;
+      else sidebar.removeAttribute('title');
+    }
+    if (status === lastKeyStatus) return status;
+    lastKeyStatus = status;
+    if (status === 'missing' && !keyWarned) {
+      keyWarned = true;
+      toast(MISSING_KEY_MSG, 'error');
+      if (window.console && console.warn) console.warn('[files] ' + MISSING_KEY_MSG);
+    }
+    return status;
+  }
+
   function cleanPath(raw) {
     if (typeof raw !== 'string') return null;
     var p = raw.trim().replace(/^\/+/, '');
@@ -537,6 +582,7 @@
     var state = getState();
     if (!state) return;
     var names = orderedNames(state);
+    displayKeyStatus();
     var sig = names.join('\u0000') + '\u0001' + (state.activeFile == null ? '' : state.activeFile);
     if (sig === lastSig) return;
     lastSig = sig;
@@ -613,5 +659,6 @@
   FILES.renameFile = renameFile;
   FILES.createFile = startCreate;
   FILES.undo = undo;
+  FILES.displayKeyStatus = displayKeyStatus;
   FILES._render = render;
 })();

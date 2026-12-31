@@ -110,12 +110,18 @@
 (defn create
   "Create a sandbox. opts: {:name \"alpha\" :owner \"me\" :dir \"…\" :now ms}
   (defaults: name \"sandbox\", owner \"me\", dir a fresh temp dir, now the wall
-  clock; optional :lease-duration-ms / :lease-max-tenure-ms). Returns the
-  sandbox map with :sandbox/eid (numeric entity id) and :sandbox/status :open."
+  clock; optional :lease-duration-ms / :lease-max-tenure-ms). A `:lease-duration-ms`
+  or `:lease-max-tenure-ms` of `:none` means unlimited (no silence / no cap).
+  Returns the sandbox map with :sandbox/eid (numeric entity id) and
+  :sandbox/status :open."
   [{:keys [name owner dir now lease-duration-ms lease-max-tenure-ms]
     :or {name "sandbox" owner "me"
          lease-duration-ms 60000 lease-max-tenure-ms 3600000}}]
   (let [now (or now (now-ms))
+        ;; `:none` is the explicit unlimited marker (nil would be defaulted by
+        ;; the :or above); the lease layer treats a nil duration/cap as "never".
+        dur (if (= :none lease-duration-ms) nil lease-duration-ms)
+        cap (if (= :none lease-max-tenure-ms) nil lease-max-tenure-ms)
         dir (or dir (str (System/getProperty "java.io.tmpdir")
                          "/dao-sandbox-" name "-" now))
         facts0 []
@@ -131,8 +137,8 @@
         book0 (call "lease" "grant" {:leases {}}
                     {:lease/id lease-id
                      :lease/holder owner
-                     :lease/duration-ms lease-duration-ms
-                     :lease/max-tenure-ms lease-max-tenure-ms}
+                     :lease/duration-ms dur
+                     :lease/max-tenure-ms cap}
                     now)
         lease-eid (call "facts" "next-eid" facts1)
         facts2 (add-facts facts1 [[lease-eid :sbx/kind "lease"]
@@ -158,8 +164,8 @@
      :sandbox/lease lease-id
      :sandbox/lease-eid lease-eid
      :sandbox/lease-holder owner
-     :sandbox/lease-duration-ms lease-duration-ms
-     :sandbox/lease-max-tenure-ms lease-max-tenure-ms
+     :sandbox/lease-duration-ms dur
+     :sandbox/lease-max-tenure-ms cap
      :sandbox/lease-book book0
      :sandbox/facts facts2
      :sandbox/last nil}))
