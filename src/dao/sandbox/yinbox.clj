@@ -16,13 +16,22 @@
 
 (def runtime-id "python3:core")
 
+(def manifest
+  (delay (let [m (image/read-image)]
+           (when-not (= m image/core-image)
+             (throw (ex-info "python.box does not match the installed provider" {})))
+           m)))
+
+(defn selected? []
+  (= "python.box" (System/getenv "DAO_SANDBOX_RUNTIME")))
+
 (defn runtime-identity
   "The yin.box python3:core runtime identity — pure data, safe to serialize."
   []
   {:runtime "python3:core"
    :engine "yin.vm"
    :semantic-abi "yin-python3-v1"
-   :image-version image/image-version
+   :image-version (:image/version @manifest)
    :image-file "python.box"
    :compatibility (into (sorted-map)
                         (map (fn [[k v]] [(name k) (select-keys v [:status :target])])
@@ -55,9 +64,9 @@
        :ms 0
        :error (str "unsupported Python feature: " (name f)
                    " (python3:core realises the verified Yang subset only)")}
-      (let [ctx (adapter/create-context! adapter/yin-provider nil {})
-            res (adapter/evaluate! adapter/yin-provider ctx src nil)]
-        (adapter/destroy! adapter/yin-provider ctx)
+      (let [ctx (adapter/create-context! adapter/yin-provider @manifest {})
+            res (try (adapter/evaluate! adapter/yin-provider ctx src nil)
+                     (finally (adapter/destroy! adapter/yin-provider ctx)))]
         {:status (name (:status res))
          :value (sanitize-value (:value res))
          :output (vec (or (:output res) []))

@@ -69,7 +69,7 @@
     return (Math.round(s * 10) / 10) + 's';
   }
 
-  // Accepts {state, remainingMs} or {lease:{state, remainingMs}}.
+  // Accepts {state, remainingMs, unlimited} or {lease:{...}}.
   function normalizeLease(res) {
     if (!res || typeof res !== 'object') { return null; }
     var raw = (res.lease && typeof res.lease === 'object') ? res.lease : res;
@@ -77,7 +77,8 @@
     var remaining = raw.remainingMs;
     return {
       state: (st === undefined || st === null || st === '') ? null : String(st),
-      remainingMs: (typeof remaining === 'number' && isFinite(remaining) && remaining > 0) ? remaining : 0
+      remainingMs: (typeof remaining === 'number' && isFinite(remaining) && remaining > 0) ? remaining : 0,
+      unlimited: raw.unlimited === true
     };
   }
 
@@ -110,9 +111,14 @@
       badge.style.color = '';
       badge.style.borderColor = '';
       if (st === 'granted') {
-        var secs = Math.max(0, Math.ceil(remaining / 1000));
-        text = 'lease ' + secs + 's';
-        badge.title = 'Lease active — ' + secs + 's remaining';
+        if (lease && lease.unlimited) {
+          text = 'lease ∞';
+          badge.title = 'Master key — unlimited tenure';
+        } else {
+          var secs = Math.max(0, Math.ceil(remaining / 1000));
+          text = 'lease ' + secs + 's';
+          badge.title = 'Lease active — ' + secs + 's remaining';
+        }
       } else if (st === 'released') {
         text = 'lease released';
         badge.title = 'Lease released';
@@ -223,10 +229,11 @@
 
   function pushLeaseToStore(lease) {
     var cur = state().lease || {};
-    if (cur.state === lease.state && cur.remainingMs === lease.remainingMs) {
+    if (cur.state === lease.state && cur.remainingMs === lease.remainingMs
+        && !!cur.unlimited === !!lease.unlimited) {
       return;
     }
-    setStore({ lease: { state: lease.state, remainingMs: lease.remainingMs } });
+    setStore({ lease: { state: lease.state, remainingMs: lease.remainingMs, unlimited: !!lease.unlimited } });
   }
 
   function applyLease(res) {

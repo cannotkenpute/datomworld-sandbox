@@ -91,7 +91,7 @@
   "`name = <expr>` but not `name == <expr>`."
   #"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$")
 
-(defn- strip-comment
+(defn strip-comment
   "Drop a trailing `# ...` comment from one line, ignoring `#` inside single
   or double quoted strings. (No escape handling: the Yang tokenizer has none.)"
   [^String s]

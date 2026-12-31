@@ -62,8 +62,8 @@ a subtle inset top highlight on the primary only.
   `[disabled]` and `[aria-disabled="true"]` → flat warm-gray fill `#efeae3`, muted label, no
   opacity fade, `cursor: not-allowed`.
 - **Tabs** `.tab` — active: panel fill, ink, 2px accent underline; close affordance on hover.
-- **File rows** `#file-list li` — hover `--hover`, active row `--accent-soft` with accent gutter
-  dot and ink text; delete `×` appears on hover in `--err`.
+- **File rows** `#file-list li` — sans file names; hover `--hover`, active row `--accent-soft` with
+  accent gutter dot and ink text; delete `×` appears on hover or keyboard focus in `--err`.
 - **Outline** `#outline li` — mono, one line, ellipsis.
 - **Console** `.line` — `out` ink mono, `result` accent-2 with `→` marker, `error` `--err` on
   `rgba(198,40,40,.07)`, `info` muted, `input` muted with `›` prefix.

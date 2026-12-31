@@ -59,17 +59,39 @@
     return document.getElementById('tab-terminal');
   }
 
-  /* The two spans inside #console-tabs that predate the Terminal tab. */
-  function consoleTabs() {
+  /* The static "Console" label inside #console-tabs: a plain span naming the
+   * default Output+REPL view (docs/WEB.md §3). It is NOT a tab — no role,
+   * no aria-selected, never focusable — so it carries no ARIA state beyond
+   * the .active accent class that marks it as the current view. */
+  function consoleLabels() {
     var strip = document.querySelector('#console-panel .console-tabs');
     if (!strip) return [];
-    var tabs = strip.querySelectorAll('.console-tab');
+    var labels = strip.querySelectorAll('.console-tab');
     var out = [];
-    for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].id === 'tab-terminal') continue;
-      out.push(tabs[i]);
+    for (var i = 0; i < labels.length; i++) {
+      if (labels[i].id === 'tab-terminal') continue;
+      out.push(labels[i]);
     }
     return out;
+  }
+
+  /* Mark which side of the Console / Terminal switch is current. Terminal is
+   * the only real tab (#tab-terminal, aria-selected); the Console label just
+   * gains or loses the .active accent dot. */
+  function setActiveView(terminalActive) {
+    var tab = tabEl();
+    if (tab) {
+      if (terminalActive) tab.classList.add('active');
+      else tab.classList.remove('active');
+      if (typeof tab.setAttribute === 'function') {
+        tab.setAttribute('aria-selected', terminalActive ? 'true' : 'false');
+      }
+    }
+    var labels = consoleLabels();
+    for (var i = 0; i < labels.length; i++) {
+      if (terminalActive) labels[i].classList.remove('active');
+      else labels[i].classList.add('active');
+    }
   }
 
   function scrollToBottom(el) {
@@ -132,18 +154,10 @@
 
   /* Show #terminal-panel and hide the console output + REPL row. */
   function show() {
+    if (document.getElementById('tab-terminal')?.hidden) return;
     var panel = panelEl();
     if (!panel) return;
-    var tab = tabEl();
-    var tabs = consoleTabs();
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.remove('active');
-      tabs[i].setAttribute('aria-selected', 'false');
-    }
-    if (tab) {
-      tab.classList.add('active');
-      tab.setAttribute('aria-selected', 'true');
-    }
+    setActiveView(true);
     panel.hidden = false;
     panel.removeAttribute('hidden');
     var co = document.getElementById('console-output');
@@ -156,27 +170,20 @@
     if (input && typeof input.focus === 'function' && !input.disabled) input.focus();
   }
 
-  /* Restore the default console view: Output tab active, REPL row visible. */
+  /* Restore the default console view: the Console label active, REPL row visible. */
   function hide() {
     var panel = panelEl();
     if (!panel) return;
+    // If focus was inside the terminal, hand it back to the Terminal button
+    // rather than leaving it on a hidden node.
+    var active = document.activeElement;
+    if (active && typeof panel.contains === 'function' && panel.contains(active)) {
+      var t = tabEl();
+      if (t && typeof t.focus === 'function') t.focus();
+    }
     panel.hidden = true;
     panel.setAttribute('hidden', '');
-    var tab = tabEl();
-    if (tab) {
-      tab.classList.remove('active');
-      tab.setAttribute('aria-selected', 'false');
-    }
-    var tabs = consoleTabs();
-    for (var i = 0; i < tabs.length; i++) {
-      if (i === 0) {
-        tabs[i].classList.add('active');
-        tabs[i].setAttribute('aria-selected', 'true');
-      } else {
-        tabs[i].classList.remove('active');
-        tabs[i].setAttribute('aria-selected', 'false');
-      }
-    }
+    setActiveView(false);
     var co = document.getElementById('console-output');
     if (co) co.hidden = false;
     var row = document.querySelector('#console-panel .repl-row');
@@ -345,17 +352,17 @@
 
   /* ----------------------------- commands ------------------------------- */
 
-  /* Run one command line: echo a prompt line, show `running…`, route
-   * `pip install` to /install and everything else to /terminal, print stdout
+  /* Run one command line: echo a prompt line, route `pip install` to /install
+   * and everything else to /terminal, print stdout
    * as `out` and every error (stderr, non-zero exit, refused command, HTTP or
-   * JSON failure) as `err`. Never rejects. */
+   * JSON failure) as `err`. Never rejects. The in-flight state is shown by
+   * setBusy() (disabled input + 'running…' placeholder), never as a log line. */
   async function run(command) {
     var line = command === null || command === undefined ? '' : String(command);
     if (!line.trim() || inFlight) return null;
     append(cwd + ' $ ' + line, 'cmd');
     var packages = parseInstall(line);
     setBusy(true, false);
-    append('running…', 'info');
     try {
       var res;
       if (packages !== null) {
@@ -391,7 +398,6 @@
     if (inFlight) return null;
     append(cwd + ' $ pip install ' + list.join(' '), 'cmd');
     setBusy(true, false);
-    append('running…', 'info');
     try {
       var res = await post('/install', { packages: list });
       printInstallResult(res);
@@ -426,7 +432,7 @@
     submitLine();
   }
 
-  /* Ctrl/Cmd + ` switches between the Output/REPL console and the Terminal. */
+  /* Ctrl/Cmd + ` switches between the Console view and the Terminal. */
   function onDocumentKeydown(ev) {
     if (!ev || ev.defaultPrevented || !ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key !== '`' && ev.code !== 'Backquote') return;
@@ -463,7 +469,11 @@
   /* Bare delegated listeners, bound at script load: the document click and
    * keydown wiring must work even if no shell code calls init() (app.js only
    * inits the modules it knows about). init() stays idempotent and adds the
-   * tab-role/aria attributes and the cwd display on top. */
+   * tab-role/aria attributes and the cwd display on top.
+   *
+   * #tab-terminal is a real <button type="button" role="tab">, so Enter/Space
+   * already produce a click that reaches onClick() below; the click is the
+   * single source of truth for toggling (no extra keydown handling needed). */
   function bindDelegates() {
     if (delegatesBound) return;
     if (!document || typeof document.addEventListener !== 'function') return;
@@ -495,16 +505,24 @@
       }
       if (typeof tab.setAttribute === 'function') {
         tab.setAttribute('aria-controls', 'terminal-panel');
-        tab.setAttribute('aria-selected', 'false');
+        tab.setAttribute('aria-selected', isVisible() ? 'true' : 'false');
       }
     }
-    var tabs = consoleTabs();
-    for (var i = 0; i < tabs.length; i++) {
-      if (typeof tabs[i].getAttribute === 'function' && !tabs[i].getAttribute('role')) {
-        tabs[i].setAttribute('role', 'tab');
+    // The Console label is static: strip any tab/aria state an older markup
+    // may have left on it so it is never announced or operated as a tab.
+    var labels = consoleLabels();
+    for (var i = 0; i < labels.length; i++) {
+      if (typeof labels[i].removeAttribute === 'function') {
+        if (labels[i].getAttribute('role') === 'tab') labels[i].removeAttribute('role');
+        if (labels[i].getAttribute('aria-selected') !== null) {
+          labels[i].removeAttribute('aria-selected');
+        }
+        if (labels[i].getAttribute('tabindex') !== null) {
+          labels[i].removeAttribute('tabindex');
+        }
       }
-      tabs[i].setAttribute('aria-selected', 'true');
     }
+    setActiveView(isVisible());
 
     setCwd(cwd);
 

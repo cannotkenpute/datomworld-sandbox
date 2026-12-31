@@ -1,4 +1,5 @@
 """Trusted Docker controller, invoked via python3 -I. Never execute guest code here."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -193,9 +194,38 @@ PGAME_IMAGE = 'dao-python-pygame:3.12'
 
 
 def uses_tk(payload):
-    sources = [payload['code']] + [v for k,v in payload['files'].items() if k.endswith('.py')]
-    return any(re.search(r'(?m)^\s*(?:from\s+tkinter\b|import\s+[^#\n;]*\btkinter\b)',src)
-               for src in sources)
+    """Select the GUI for Tk imports reachable from this run, not sibling files.
+
+    Parse source as data only. Follow local imports conservatively so a helper
+    module can launch Tk; an unrelated editor tab must not change input mode.
+    """
+    files = payload.get('files') or {}
+    pending = [payload['code']]
+    seen = set()
+    while pending:
+        source = pending.pop()
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue  # The regular resolver/runner reports the syntax error.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or ''] + [alias.name for alias in node.names]
+            else:
+                continue
+            if any(module == 'tkinter' or module.startswith('tkinter.') for module in modules):
+                return True
+            for module in modules:
+                parts = module.split('.')
+                for index in range(1, len(parts) + 1):
+                    base = '/'.join(parts[:index])
+                    for path in (base + '.py', base + '/__init__.py'):
+                        if path in files and path not in seen:
+                            seen.add(path)
+                            pending.append(files[path])
+    return False
 
 
 def uses_pygame(payload):

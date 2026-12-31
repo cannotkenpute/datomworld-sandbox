@@ -6,7 +6,9 @@
  *     A starter template is inferred from the extension.
  *   - Rename: the file's label becomes an inline <input>; Enter commits, Esc
  *     cancels, blur commits.
- *   - Delete: immediate (no confirm popup), with a toast.
+ *   - Delete: two-step inline confirm (first click arms the button for ~3s,
+ *     second click deletes), then a toast with Undo that re-inserts the file
+ *     at its original position.
  */
 (function () {
   'use strict';
@@ -34,11 +36,80 @@
     }
   }
 
-  function toast(msg, kind) {
+  // Paint a toast directly into #toast-root when we need a click handler; the
+  // shared SBX.toast.show contract has no action support.
+  function actionToast(msg, kind, onClick) {
+    var root = document.getElementById('toast-root');
+    if (!root) return false;
+    var el = document.createElement('div');
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    el.style.cursor = 'pointer';
+    el.textContent = String(msg);
+    root.appendChild(el);
+    var ttl = kind === 'error' ? 4500 : 6500;
+    var timer = window.setTimeout(function () {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, ttl);
+    el.addEventListener('click', function () {
+      window.clearTimeout(timer);
+      if (el.parentNode) el.parentNode.removeChild(el);
+      try { onClick(); } catch (e) { /* ignore */ }
+    });
+    return true;
+  }
+
+  function toast(msg, kind, onClick) {
+    if (typeof onClick === 'function' && actionToast(msg, kind, onClick)) return;
     if (SBX.toast && typeof SBX.toast.show === 'function') {
       try { SBX.toast.show(msg, kind); return; } catch (e) { /* ignore */ }
     }
     if (kind === 'error' && window.console) console.warn('[files] ' + msg);
+  }
+
+  // ---- cookie-key status -------------------------------------------------------
+  //
+  // Files are sealed at rest by the server (X-Sandbox-Key header); the API still
+  // hands back plaintext sources, so nothing here encrypts. What we do own is the
+  // UX for the key being gone: clearing cookies mid-session leaves files that the
+  // server can no longer verify as belonging to us. Warn once per page load.
+
+  var MISSING_KEY_MSG = 'Encryption key cookie missing \u2014 this session\u2019s files cannot be verified as yours. New sessions create a fresh key.';
+
+  var keyWarned = false;        // one-shot toast per page load
+  var lastKeyStatus = null;     // last reported status, so we warn once per transition
+
+  // Returns 'missing' | 'no-session' | 'present'. Never creates a key —
+  // crypto.js owns that, and files.js must not touch the encryption contract.
+  function keyStatus() {
+    var state = getState();
+    if (!state || !state.sessionId) return 'no-session';
+    var c = SBX.crypto;
+    if (!c || typeof c.getKey !== 'function') return 'missing';
+    try {
+      var k = c.getKey();
+      return (typeof k === 'string' && k !== '') ? 'present' : 'missing';
+    } catch (e) {
+      return 'missing';
+    }
+  }
+
+  // Reflect key state on #sidebar's title (tooltip only, no new DOM).
+  function displayKeyStatus() {
+    var status = keyStatus();
+    var sidebar = document.getElementById('sidebar');
+    if (sidebar) {
+      if (status === 'missing') sidebar.title = MISSING_KEY_MSG;
+      else sidebar.removeAttribute('title');
+    }
+    if (status === lastKeyStatus) return status;
+    lastKeyStatus = status;
+    if (status === 'missing' && !keyWarned) {
+      keyWarned = true;
+      toast(MISSING_KEY_MSG, 'error');
+      if (window.console && console.warn) console.warn('[files] ' + MISSING_KEY_MSG);
+    }
+    return status;
   }
 
   function cleanPath(raw) {
@@ -73,6 +144,9 @@
     if (name === '.env') return 'KEY=value\n';
     if (name === 'requirements.txt') return '';
     switch (ext) {
+      case 'clj': case 'cljc': return '(println (* 6 7))\n';
+      case 'php': return '<?php\n$x = 7;\nprint($x * 6);\n';
+      case 'py': return 'print(6 * 7)\n';
       case 'json': return '{\n  \n}\n';
       case 'md': return '# ' + name.replace(/\.md$/i, '') + '\n\n';
       case 'txt': return '';
@@ -101,7 +175,7 @@
 
   // ---- inline "new file" ------------------------------------------------------
 
-  function startCreate() {
+  function startCreate(ext) {
     var state = getState();
     if (!state) return;
     if (state.readOnly) { toast('Read-only session: cannot create files', 'error'); return; }
@@ -116,9 +190,11 @@
     input.className = 'file-new-input';
     input.placeholder = 'filename (e.g. .env, app.py)';
     input.spellcheck = false;
+    if (ext) input.value = 'main.' + ext;
     li.appendChild(input);
     list.insertBefore(li, list.firstChild);
     input.focus();
+    if (ext) input.setSelectionRange(0, 4);
 
     var done = false;
     function finish() {
@@ -155,7 +231,9 @@
     var nextFiles = {};
     for (var k in files) { if (Object.prototype.hasOwnProperty.call(files, k)) nextFiles[k] = files[k]; }
     nextFiles[name] = template;
-    var order = (Array.isArray(state.fileOrder) ? state.fileOrder.slice() : []).concat([name]);
+    // Prepend so the new file lands where the inline "new file" input sat
+    // (top of the list), not at the bottom.
+    var order = [name].concat(Array.isArray(state.fileOrder) ? state.fileOrder : []);
 
     setState({ files: nextFiles, fileOrder: order, activeFile: name });
 
@@ -272,6 +350,59 @@
 
   // ---- delete ----------------------------------------------------------------
 
+  var lastDeleted = null;     // { name, source, index } — most recent delete, for Undo
+  var pendingDelete = null;   // { name, btn, timer } — inline two-step confirm state
+
+  function disarmDelete() {
+    if (pendingDelete && pendingDelete.timer) window.clearTimeout(pendingDelete.timer);
+    if (pendingDelete && pendingDelete.btn) restoreDeleteButton(pendingDelete.btn, pendingDelete.name);
+    pendingDelete = null;
+  }
+
+  function restoreDeleteButton(btn, name) {
+    if (!btn) return;
+    btn.textContent = '\u00d7';
+    btn.title = 'Delete ' + name;
+    btn.classList.remove('file-del-armed');
+    btn.style.width = '';
+    btn.style.padding = '';
+    btn.style.color = '';
+    btn.style.background = '';
+    btn.style.opacity = '';
+  }
+
+  // Inline confirm on the row's delete button: the first click arms it
+  // ("Delete?" for ~3s), the second click performs the delete.
+  function requestDelete(name, btn) {
+    var state = getState();
+    if (!state) return;
+    if (state.readOnly) { toast('Read-only session: cannot delete files', 'error'); return; }
+
+    if (pendingDelete && pendingDelete.name === name) {
+      disarmDelete();
+      deleteFile(name);
+      return;
+    }
+    disarmDelete();
+    if (btn) {
+      btn.textContent = 'Delete?';
+      btn.classList.add('file-del-armed');
+      btn.title = 'Click again to delete ' + name;
+      btn.style.width = 'auto';
+      btn.style.padding = '0 6px';
+      btn.style.color = 'var(--err)';
+      btn.style.background = 'rgba(198, 40, 40, 0.14)';
+      btn.style.opacity = '1';
+    }
+    pendingDelete = {
+      name: name,
+      btn: btn,
+      timer: window.setTimeout(function () {
+        if (pendingDelete && pendingDelete.name === name) disarmDelete();
+      }, 3000)
+    };
+  }
+
   function deleteFile(name) {
     var state = getState();
     if (!state) return;
@@ -291,7 +422,12 @@
         var f = st.files || {};
         if (!Object.prototype.hasOwnProperty.call(f, name)) return;
 
-        var order = (Array.isArray(st.fileOrder) ? st.fileOrder : []).filter(function (n) { return n !== name; });
+        var deletedSource = f[name];
+        var srcOrder = Array.isArray(st.fileOrder) ? st.fileOrder : [];
+        var deletedIndex = srcOrder.indexOf(name);
+        if (deletedIndex < 0) deletedIndex = 0;
+
+        var order = srcOrder.filter(function (n) { return n !== name; });
         var nextFiles = {};
         for (var k in f) {
           if (Object.prototype.hasOwnProperty.call(f, k) && k !== name) nextFiles[k] = f[k];
@@ -311,11 +447,50 @@
         } else if (SBX.editor && typeof SBX.editor.setValue === 'function') {
           try { SBX.editor.setValue(''); } catch (e) { /* ignore */ }
         }
-        toast('Deleted ' + name, 'ok');
+        lastDeleted = { name: name, source: deletedSource, index: deletedIndex };
+        toast('Deleted ' + name + ' \u2014 Undo', 'ok', function () { undo(); });
       })
       .catch(function (err) {
         toast('Could not delete ' + name + ': ' + (err && err.message ? err.message : err), 'error');
       });
+  }
+
+  // Restore the most recently deleted file at its original position in
+  // fileOrder, then re-save it server-side (same pattern as createInStore).
+  function undo() {
+    var d = lastDeleted;
+    if (!d) return;
+    lastDeleted = null;
+
+    var st = getState();
+    if (!st) return;
+    var files = st.files || {};
+    if (Object.prototype.hasOwnProperty.call(files, d.name)) return;
+
+    var nextFiles = {};
+    for (var k in files) {
+      if (Object.prototype.hasOwnProperty.call(files, k)) nextFiles[k] = files[k];
+    }
+    nextFiles[d.name] = d.source;
+
+    var order = Array.isArray(st.fileOrder) ? st.fileOrder.slice() : [];
+    var idx = d.index;
+    if (typeof idx !== 'number' || idx < 0 || idx > order.length) idx = order.length;
+    order.splice(idx, 0, d.name);
+
+    var nextActive = st.activeFile == null ? d.name : st.activeFile;
+    setState({ files: nextFiles, fileOrder: order, activeFile: nextActive });
+
+    var srcText = typeof d.source === 'string' ? d.source : (d.source && d.source.source) || '';
+    if (nextActive === d.name && SBX.editor && typeof SBX.editor.setValue === 'function') {
+      try { SBX.editor.setValue(srcText); } catch (e) { /* ignore */ }
+    }
+    if (SBX.api && typeof SBX.api.putFile === 'function') {
+      Promise.resolve()
+        .then(function () { return SBX.api.putFile(d.name, srcText); })
+        .catch(function (err) { toast('Could not restore ' + d.name + ': ' + (err && err.message ? err.message : err), 'error'); });
+    }
+    toast('Restored ' + d.name, 'ok');
   }
 
   // ---- render -----------------------------------------------------------------
@@ -323,6 +498,7 @@
   function renderList(state, names) {
     var list = document.getElementById('file-list');
     if (!list) return;
+    disarmDelete();
     while (list.firstChild) list.removeChild(list.firstChild);
 
     var active = state.activeFile;
@@ -358,7 +534,7 @@
         del.title = 'Delete ' + name;
         del.textContent = '\u00d7';
         del.addEventListener('click', function (ev) {
-          ev.preventDefault(); ev.stopPropagation(); deleteFile(name);
+          ev.preventDefault(); ev.stopPropagation(); requestDelete(name, del);
         });
 
         item.appendChild(ren);
@@ -406,12 +582,33 @@
     var state = getState();
     if (!state) return;
     var names = orderedNames(state);
+    displayKeyStatus();
     var sig = names.join('\u0000') + '\u0001' + (state.activeFile == null ? '' : state.activeFile);
     if (sig === lastSig) return;
     lastSig = sig;
 
     var help = document.getElementById('package-help');
-    if (help) help.hidden = state.activeFile !== 'requirements.txt';
+    var box = state.sandbox && state.sandbox.mode === 'python.box';
+    var yin = box || (state.sandbox && state.sandbox.mode === 'yin.vm');
+    var select = document.getElementById('yin-new');
+    if (select) {
+      select.hidden = !yin || box;
+      select.disabled = !!state.readOnly;
+      ['btn-packages', 'tab-terminal'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.hidden = yin;
+      });
+      if (yin) {
+        var ext = (state.activeFile || '').split('.').pop().toLowerCase();
+        var language = {clj:'Clojure', cljc:'Clojure', php:'PHP', py:'Python'}[ext];
+        var hint = document.querySelector('.console-hint');
+        if (hint) {
+          hint.dataset.yin = '';
+          hint.textContent = box ? 'Yin.Box · python3:core' : 'Yin.VM · ' + (language || 'No compiler');
+        }
+      }
+    }
+    if (help) help.hidden = yin || state.activeFile !== 'requirements.txt';
     renderList(state, names);
     renderTabs(state, names);
   }
@@ -427,6 +624,11 @@
       if (btn) {
         btn.addEventListener('click', function (ev) { ev.preventDefault(); startCreate(); });
       }
+      var select = document.getElementById('yin-new');
+      if (select) select.addEventListener('change', function () {
+        if (select.value) startCreate(select.value);
+        select.value = '';
+      });
       var packages = document.getElementById('btn-packages');
       if (packages) packages.addEventListener('click', function () {
         var state = getState();
@@ -456,5 +658,7 @@
   FILES.deleteFile = deleteFile;
   FILES.renameFile = renameFile;
   FILES.createFile = startCreate;
+  FILES.undo = undo;
+  FILES.displayKeyStatus = displayKeyStatus;
   FILES._render = render;
 })();

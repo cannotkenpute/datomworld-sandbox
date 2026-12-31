@@ -7,8 +7,8 @@
 
 (defn validate! [cores storage]
   (when-not (and (integer? cores) (<= 1 cores 4)
-                 (integer? storage) (<= 16 storage 256))
-    (throw (ex-info "cpuCores must be 1–4 and storageMb 16–256 (integers)" {}))))
+                 (integer? storage) (<= 16 storage 4096))
+    (throw (ex-info "cpuCores must be 1–4 and storageMb 16–4096 (integers)" {}))))
 
 (defn needed? [session code]
   (or (= :cpython (:runtime session))

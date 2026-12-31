@@ -10,6 +10,30 @@
   var wired = false;
   var waiting = null;
 
+  // Render the data-only window returned by the Yin.VM Tk subset.
+  function showWindow(view) {
+    var output = document.getElementById('console-output');
+    var panel = document.createElement('section');
+    panel.className = 'yin-window';
+    panel.setAttribute('aria-label', 'Tkinter preview');
+    var header = document.createElement('header');
+    var close = document.createElement('button');
+    header.textContent = view.title;
+    close.type = 'button';
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Close Tkinter preview');
+    close.onclick = function () { panel.remove(); };
+    header.appendChild(close);
+    panel.appendChild(header);
+    view.labels.forEach(function (text) {
+      var label = document.createElement('div');
+      label.textContent = text;
+      panel.appendChild(label);
+    });
+    output.appendChild(panel);
+    output.scrollTop = panel.offsetHeight > output.clientHeight ? panel.offsetTop - output.offsetTop : output.scrollHeight;
+  }
+
   function inputMode(question) {
     waiting = question;
     var field = document.getElementById('repl-input');
@@ -17,8 +41,8 @@
     var stop = document.getElementById('btn-stop-input');
     var prefix = document.querySelector('.repl-prompt');
     if (!field || !send) return;
-    field.placeholder = question ? 'Type your answer and press Enter' : 'Python expression — Enter to run';
-    field.setAttribute('aria-label', question ? 'Program input' : 'Python expression');
+    field.placeholder = question ? 'Type your answer and press Enter' : 'Active file expression — Enter to run';
+    field.setAttribute('aria-label', question ? 'Program input' : 'Active file expression');
     field.maxLength = question ? 2000 : 524288;
     send.textContent = question ? 'Send' : 'Run';
     send.title = question ? 'Send answer to Python' : 'Evaluate expression';
@@ -97,12 +121,17 @@
     }
     busy = true;
     if (SBX.tk) SBX.tk.dispose();
+    var lastWindow = document.querySelector('.yin-window');
+    if (lastWindow) lastWindow.remove();
     inputMode(null);
     setStatus('running');
     try {
       var result = await fn();
       setStatus(result && result.status === 'ok' ? 'idle' : 'error');
-      if (result && result.status === 'ok' && result.value && result.value.daoGui && SBX.tk) {
+      if (result && result.status === 'ok' && result.value && result.value.yinWindow) {
+        printResult(Object.assign({}, result, { value: null, valueText: '' }));
+        showWindow(result.value.yinWindow);
+      } else if (result && result.status === 'ok' && result.value && result.value.daoGui && SBX.tk) {
         SBX.tk.show(result);
       } else if (result && result.status === 'ok' && result.value && result.value.daoInput) {
         (result.output || []).forEach(function (line) { append(line, 'out'); });
@@ -127,7 +156,7 @@
     var state = storeState();
     var activeFile = state.activeFile;
     if (activeFile === 'requirements.txt') {
-      append('Select a Python file to run. Packages install automatically on Run.', 'info');
+      append('Select a source file to run.', 'info');
       return null;
     }
     if (!activeFile) {

@@ -264,7 +264,7 @@
     var btn = document.getElementById('inline-ai');
     if (!btn) return;
     btn.setAttribute('aria-pressed', String(enabled));
-    btn.textContent = 'Qwen 0.5B · ' + (enabled ? (label || 'On') : 'Off');
+    btn.textContent = 'AI complete · ' + (enabled ? (label || 'On') : 'Off');
   }
 
   function dismiss() {
@@ -532,6 +532,8 @@
     ta.setAttribute('wrap', 'off');
     ta.wrap = 'off';
     ta.setAttribute('aria-label', 'Code editor');
+    // Plain tabindex 0: the editor is a primary stop, positioned by DOM order.
+    ta.setAttribute('tabindex', '0');
 
     code.appendChild(hl);
     code.appendChild(ta);

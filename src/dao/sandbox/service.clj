@@ -28,11 +28,13 @@
     (`:eval-output`), because in worker mode stdout lives in the child JVM."
   (:require [clojure.string :as str]
             [dao.sandbox.runtime :as rt]
+            [dao.sandbox.yinbox :as box]
             [dao.sandbox.python :as py]
             [dao.sandbox.shibi :as shibi]
             [dao.sandbox.facts :as facts]
             [dao.sandbox.snapshot :as snap]
-            [dao.sandbox.jing :as jing])
+            [dao.sandbox.jing :as jing]
+            [dao.sandbox.master :as master])
   (:import (java.util UUID)))
 
 ;; ---------------------------------------------------------------------------
@@ -187,18 +189,21 @@
 
 (defn- lease-info
   "Lease status at `now`: {:state \"granted\"|\"reclaimed\"|\"released\"|\"unknown\"
-  :remainingMs n}. remainingMs = max(0, renewed-at + duration-ms - now) when the
-  lease is granted, 0 otherwise."
+  :remainingMs n :unlimited bool}. remainingMs = max(0, renewed-at + duration-ms
+  - now) when the lease is granted and time-bound; 0 otherwise. A lease with a
+  nil duration (master-unlocked) is unlimited: :unlimited true, remainingMs 0."
   [sbx now]
   (let [st (rt/lease-state sbx now)
         l (get-in (:sandbox/lease-book sbx) [:leases (:sandbox/lease sbx)])
         dur (:lease/duration-ms l)
         renewed (:lease/renewed-at l)
+        unlimited? (and (= "granted" st) (nil? dur))
         rem (if (and (= "granted" st) (some? dur) (some? renewed) (some? now))
               (max 0 (- (+ (long renewed) (long dur)) (long now)))
               0)]
     {:state (or st "unknown")
-     :remainingMs (long rem)}))
+     :remainingMs (long rem)
+     :unlimited unlimited?}))
 
 (defn may-complete? [state sid bearer]
   (let [now (now-ms)
@@ -225,11 +230,15 @@
      :status (or (:status session) "open")
      :files (vec (:sandbox/file-order sbx))
      :lease (lease-info sbx now)
-     :sandbox {:mode (if python? "cpython" mode)
+     :sandbox {:mode (cond python? "cpython" (= :yin (:runtime session)) (if (box/selected?) "python.box" "yin.vm") :else mode)
                :cpuCores (:cpuCores session 1) :storageMb (:storageMb session 64)
                :pythonActive (boolean (and (:python-active session) (= "open" (:status session))))
-               :memoryMb (if python? 768 (long (or (:memory-mb opts) worker-memory-mb)))
-               :timeoutMs (if python? 10000 (long (or (:timeout-ms opts) worker-timeout-ms)))}}))
+               :memoryMb (if python? 768 (long (or (:memoryMb session) (:memory-mb opts) worker-memory-mb)))
+               :timeoutMs (if python? 10000 (long (or (:timeoutMs session) (:timeout-ms opts) worker-timeout-ms)))
+               :contract (:contract session)
+               :contractAddress (:contract-address session)
+               :contractExpiresAt (:contract-expires-at session)
+               :master (boolean (:master session))}}))
 
 ;; ---------------------------------------------------------------------------
 ;; lifecycle helpers
@@ -295,10 +304,25 @@
 ;; ---------------------------------------------------------------------------
 ;; list / create
 
+(defn master-unlocked?
+  "True when the request carries the development master key and the process
+  has that key configured (DAO_SANDBOX_MASTER_KEY). The bearer proves the
+  holder; `master` in the request body names the private key being entered.
+  A matching private key unlocks unlimited tenure for the new session."
+  [opts]
+  (let [entered (or (:masterKey opts) (:master opts))]
+    (master/unlocked? entered)))
+
+(defn- unlimited-lease?
+  [opts]
+  (boolean (master-unlocked? opts)))
+
 (defn op-create
   "Create a session: runtime sandbox + isolation worker + owner token (all caps,
   grantee = session id). opts: {:name \"Untitled\"} plus optional test-friendly
-  :now, :lease-duration-ms, :lease-max-tenure-ms, :dir.
+  :now, :lease-duration-ms, :lease-max-tenure-ms, :dir, and :masterKey (the
+  development master private key; when it matches the configured key the
+  session's lease never lapses or expires).
   Returns data {:id :name :token}."
   [state {:keys [name now lease-duration-ms lease-max-tenure-ms dir] :as opts}]
   (let [now (long (or now (now-ms)))
@@ -307,10 +331,19 @@
         sname (if (str/blank? (str name)) "Untitled" (str name))
         base-dir (or dir (str (System/getProperty "java.io.tmpdir")
                               "/dao-sandbox-" id "-" now))
+        mem-mb (long (or (:memoryMb opts) worker-memory-mb))
+        turn-ms (long (or (:timeoutMs opts) worker-timeout-ms))
         worker-opts {:name id :dir base-dir
-                     :memory-mb worker-memory-mb :timeout-ms worker-timeout-ms}
-        lease-dur (long (or lease-duration-ms default-lease-duration-ms))
-        lease-tenure (long (or lease-max-tenure-ms default-lease-max-tenure-ms))
+                     :memory-mb mem-mb :timeout-ms turn-ms}
+        master? (unlimited-lease? opts)
+        ;; A master-unlocked session carries no silence window and no tenure
+        ;; cap — the lease layer reads nil as "never" (see dao.sandbox.lease).
+        lease-dur (if master?
+                    :none
+                    (long (or (:ttlMs opts) lease-duration-ms default-lease-duration-ms)))
+        lease-tenure (if master?
+                       :none
+                       (long (or lease-max-tenure-ms default-lease-max-tenure-ms)))
         cores (get opts :cpuCores 1)
         storage (get opts :storageMb 64)
         created (try
@@ -318,7 +351,7 @@
                   (let [sbx (rt/create {:name sname :owner id :dir base-dir :now now
                                         :lease-duration-ms lease-dur
                                         :lease-max-tenure-ms lease-tenure})
-                        w (when-not (= :cpython (:runtime opts)) (iso-start worker-opts))
+                        w (when-not (#{:cpython :yin} (:runtime opts)) (iso-start worker-opts))
                         tok (shibi/mint {:issuer "dao-sandbox"
                                          :grantee id
                                          :caps (set caps)
@@ -332,6 +365,11 @@
                :name sname
                :token (:token created)
                :cpuCores cores :storageMb storage
+               :memoryMb mem-mb :timeoutMs turn-ms
+               :contract (:contract opts)
+               :contract-address (:contract-address opts)
+               :contract-expires-at (:contract-expires-at opts)
+               :master (boolean master?)
                :runtime (:runtime opts)
                :python-name (str "dao-py-" (UUID/randomUUID))
                :sandbox (:sbx created)
@@ -678,6 +716,18 @@
       [state error]
       (let [s (update session :sandbox renew-quietly now)]
         (cond
+          (= :yin (:runtime s))
+          (let [worker (or (:worker s) (iso-start (:worker-opts s)))
+                isolated? (= :process (:mode worker))
+                result (if isolated?
+                         (iso-eval! worker {:source-path (or path "main.py") :expr (str code)})
+                         {:status :error :error "Yin.VM worker unavailable; refusing in-process execution"})
+                data (eval-data result)
+                updated (-> s (assoc :last-touch now :last-result data)
+                            (cond-> isolated? (assoc :worker worker))
+                            (update :eval-output #(vec (take-last 512 (concat % (:output data))))))]
+            [(assoc-in state [:sessions (:id s)] updated) (ok data)])
+
           (= path "requirements.txt") [state (err "Run a Python file instead of requirements.txt")]
           (py/needed? s (str code))
           (let [[s' res] (py/evaluate s (str code) path)
@@ -725,12 +775,13 @@
   isolation worker with the sandbox's defs. Cap: :sandbox/eval.
   Denies with \"sandbox reclaimed\" once the lease has lapsed.
   Data: {:status :value :valueText :output :error :ms}."
-  [state id code bearer]
+  ([state id code bearer] (op-eval state id code bearer nil))
+  ([state id code bearer path]
   (let [now (now-ms)
         [s error] (check state id bearer :sandbox/eval now)]
     (if error
       [state error]
-      (do-eval state s code nil now))))
+      (do-eval state s code (when (= :yin (:runtime s)) path) now)))))
 
 (defn op-run
   "Read file `path` and evaluate its source. Cap: :sandbox/eval."
@@ -910,7 +961,7 @@
       (let [nm (term-container s)
             cur-cwd (or (:term-cwd s) "/work")]
         (if-not nm
-          [state (err no-sandbox-msg)]
+          [state (err (if (= :yin (:runtime s)) "Shell and pip are unavailable on Yin.VM" no-sandbox-msg))]
           (let [cmd (some-> command str)
                 res (if (str/blank? cmd)
                       {:status :error :error "command is required" :exit-code 126
@@ -955,7 +1006,7 @@
       (let [nm (term-container s)
             pkgs (vec (or packages []))]
         (if-not nm
-          [state (err no-sandbox-msg)]
+          [state (err (if (= :yin (:runtime s)) "Shell and pip are unavailable on Yin.VM" no-sandbox-msg))]
           (if (empty? pkgs)
             [state (err "packages is required")]
             (let [res (safe-term-call "install!" {:name nm :packages pkgs})

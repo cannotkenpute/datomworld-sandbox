@@ -81,7 +81,15 @@ def resolve(payload):
         raise ValueError("expected files to map filenames to source strings")
     if "requirements.txt" in files:
         return requirements(files["requirements.txt"])
-    modules = set(imports(payload["code"]))
+    entry_path = payload.get("path") or "code"
+    try:
+        modules = set(imports(payload["code"]))
+    except SyntaxError as error:
+        # A syntax error in the file being run is a code error, not a
+        # dependency-resolution failure: carry the real location so the IDE
+        # can show it as a syntax error.
+        lineno = error.lineno or "?"
+        raise SyntaxError(f"{error.msg} ({entry_path}, line {lineno})") from None
     local = set()
     for path, source in files.items():
         if path.endswith(".py"):
@@ -98,5 +106,9 @@ def resolve(payload):
 if __name__ == "__main__":
     try:
         print(json.dumps(resolve(json.load(sys.stdin))))
-    except (ValueError, SyntaxError, RecursionError) as error:
+    except SyntaxError as error:
+        # Code that doesn't parse is the user's program, not a resolver problem:
+        # label it a syntax error (with its line) instead of a dependency failure.
+        sys.exit(f"Syntax error: {error}")
+    except (ValueError, RecursionError) as error:
         sys.exit(f"Dependency resolution failed: {error}")

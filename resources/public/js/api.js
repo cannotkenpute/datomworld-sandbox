@@ -86,7 +86,27 @@
     return sessionUrl('/files/' + encoded);
   }
 
-  async function raw(method, url, body, token) {
+  // True when the URL addresses a session file endpoint (/api/sessions/<id>/files/...).
+  function isFilesUrl(url) {
+    return /\/files(\/|$|\?)/.test(String(url || ''));
+  }
+
+  // Returns the X-Sandbox-Key header value (the cookie key) for file requests,
+  // or null when no key is available (crypto.js absent, or key creation fails).
+  // The key is only ever returned for use as a header — never appended to a URL.
+  async function headerForFiles() {
+    var c = SBX.crypto;
+    if (!c || typeof c.ensureKey !== 'function') {
+      return (c && typeof c.getKey === 'function') ? (c.getKey() || null) : null;
+    }
+    try {
+      return (await c.ensureKey()) || (typeof c.getKey === 'function' ? c.getKey() || null : null);
+    } catch (keyErr) {
+      return null;
+    }
+  }
+
+  async function raw(method, url, body, token, options) {
     var verb = String(method || 'GET').toUpperCase();
     var target = String(url || '');
     if (!/^https?:\/\//i.test(target) && target.charAt(0) !== '/') {
@@ -97,6 +117,21 @@
     var tok = (token !== undefined) ? cleanToken(token) : currentToken();
     if (tok) {
       headers['Authorization'] = 'Bearer ' + tok;
+    }
+
+    // Attach the session key header on file writes (unless opted out) so the
+    // server can seal the body at rest, and on file reads so it can decrypt.
+    var opts = (options && typeof options === 'object') ? options : {};
+    if (opts.headers && typeof opts.headers === 'object') {
+      Object.keys(opts.headers).forEach(function (h) {
+        if (opts.headers[h] !== undefined && opts.headers[h] !== null) headers[h] = String(opts.headers[h]);
+      });
+    }
+    if (isFilesUrl(target) && opts.encrypt !== false && (verb === 'PUT' || verb === 'GET')) {
+      var fileKey = await headerForFiles();
+      if (fileKey) {
+        headers['X-Sandbox-Key'] = fileKey;
+      }
     }
 
     var payload;
@@ -157,10 +192,32 @@
     var nm = (name === undefined || name === null || name === '') ? 'Untitled' : String(name);
     var body = { name: nm };
     if (options) {
-      body.cpuCores = options.cpuCores;
-      body.storageMb = options.storageMb;
+      if (options.contract) { body.contract = String(options.contract); }
+      if (options.cpuCores !== undefined && !isNaN(options.cpuCores)) { body.cpuCores = options.cpuCores; }
+      if (options.storageMb !== undefined && !isNaN(options.storageMb)) { body.storageMb = options.storageMb; }
+      if (options.memoryMb !== undefined && !isNaN(options.memoryMb)) { body.memoryMb = options.memoryMb; }
+      if (options.timeoutMs !== undefined && !isNaN(options.timeoutMs)) { body.timeoutMs = options.timeoutMs; }
+      if (options.masterKey) { body.masterKey = String(options.masterKey); }
     }
-    return raw('POST', '/api/sessions', body);
+    // Carry the cookie key so a session re-created under the same id can be
+    // warmed from its sealed vault (decrypts only for the key that sealed it).
+    var key = await headerForFiles();
+    var headers = key ? { 'X-Sandbox-Key': key } : undefined;
+    return raw('POST', '/api/sessions', body, undefined, headers ? { headers: headers } : undefined);
+  }
+
+  // Resource contracts offered by the provider (or the built-in catalogue).
+  async function listContracts() {
+    return raw('GET', '/api/contracts');
+  }
+  // Whether this server has the development master key enabled (+ its public key).
+  async function master() {
+    return raw('GET', '/api/master');
+  }
+
+  // Provider nodes the IDE knows about, each with live capacity + contracts.
+  async function listProviders() {
+    return raw('GET', '/api/providers');
   }
 
   async function listSessions() {
@@ -195,7 +252,7 @@
   }
 
   async function evalCode(code) {
-    return raw('POST', sessionUrl('/eval'), { code: (code === undefined || code === null) ? '' : String(code) });
+    return raw('POST', sessionUrl('/eval'), { path: (storeState() || {}).activeFile || 'main.py', code: (code === undefined || code === null) ? '' : String(code) });
   }
 
   async function runFile(path) {
@@ -242,6 +299,12 @@
     return raw('GET', sessionUrl('/output'));
   }
 
+  // Delete every host-side (vault) copy of this session's files. The browser
+  // holds the only key, so the ciphertext becomes unrecoverable.
+  async function purgeFiles() {
+    return raw('POST', sessionUrl('/purge'));
+  }
+
   async function getConfig() {
     return raw('GET', sessionUrl('/config'));
   }
@@ -276,6 +339,9 @@
     setSession: setSession,
     setToken: setToken,
     createSession: createSession,
+    listContracts: listContracts,
+    master: master,
+    listProviders: listProviders,
     listSessions: listSessions,
     getSession: getSession,
     deleteSession: deleteSession,
@@ -300,6 +366,7 @@
     renew: renew,
     lease: lease,
     output: output,
+    purgeFiles: purgeFiles,
     raw: raw
   };
 })(window);
