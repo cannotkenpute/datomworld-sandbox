@@ -800,30 +800,34 @@
                                 ok? (or (nil? st) (= "ok" st) (= "success" st))
                                 v (:value d)]
                             (json-response 200
-                                           {"status" (if ok? "ok" "error")
-                                            "value" v
-                                            "valueText" (or (:valueText d)
-                                                            (when (some? v)
-                                                              (if (string? v) v (pr-str v))))
-                                            "output" (vec (or (:output d) []))
-                                            "error" (:error d)
-                                            "frame" (:frame d)
-                                            "ms" (or (:ms d) 0)})))
+                                           (cond-> {"status" (if ok? "ok" "error")
+                                                    "value" v
+                                                    "valueText" (or (:valueText d)
+                                                                    (when (some? v)
+                                                                      (if (string? v) v (pr-str v))))
+                                                    "output" (vec (or (:output d) []))
+                                                    "error" (:error d)
+                                                    "frame" (:frame d)
+                                                    "ms" (or (:ms d) 0)}
+                                             (:runtime d) (assoc "runtime" (:runtime d))
+                                             (:escalated d) (assoc "escalated" (:escalated d))))))
     :else
     (let [d (if (map? (:data res)) (:data res) res)
           st (status-str (:status d))
           ok? (or (nil? st) (= "ok" st) (= "success" st))
           v (:value d)]
       (json-response 200
-                     {"status" (if ok? "ok" "error")
-                      "value" v
-                      "valueText" (or (:valueText d)
-                                      (when (some? v)
-                                        (if (string? v) v (pr-str v))))
-                      "output" (vec (or (:output d) []))
-                      "error" (:error d)
-                      "frame" (:frame d)
-                      "ms" (or (:ms d) 0)}))))
+                     (cond-> {"status" (if ok? "ok" "error")
+                              "value" v
+                              "valueText" (or (:valueText d)
+                                              (when (some? v)
+                                                (if (string? v) v (pr-str v))))
+                              "output" (vec (or (:output d) []))
+                              "error" (:error d)
+                              "frame" (:frame d)
+                              "ms" (or (:ms d) 0)}
+                       (:runtime d) (assoc "runtime" (:runtime d))
+                       (:escalated d) (assoc "escalated" (:escalated d)))))))
 
 (defn- op-complete [state-atom sid token req]
   ;; Inference never holds the session registry lock or executes editor text.
