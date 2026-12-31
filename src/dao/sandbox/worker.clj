@@ -25,7 +25,9 @@
   boundary), everything else is reduced to EDN-safe data or a string."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [dao.sandbox.engine :as engine])
+            [dao.sandbox.engine :as engine]
+            [dao.sandbox.languages :as languages]
+            [dao.sandbox.yinbox :as box])
   (:import [java.io BufferedReader InputStreamReader OutputStreamWriter PrintWriter]))
 
 ;; ---------------------------------------------------------------------------
@@ -143,6 +145,16 @@
             (= :stop (:op frame))
             (do (emit out {:id (:id frame) :status :ok :stopped true})
                 nil)
+
+            (and (= :eval (:op frame)) (:source-path frame))
+            (let [start (System/currentTimeMillis)
+                  result (if (box/selected?)
+                           (if (str/ends-with? (str/lower-case (:source-path frame)) ".py")
+                             (update (box/eval-source (:expr frame)) :status keyword)
+                             {:status :error :output [] :error "python.box requires a .py file"})
+                           (languages/evaluate (:source-path frame) (:expr frame)))]
+              (when (emit out (assoc result :id (:id frame) :ms (- (System/currentTimeMillis) start)))
+                (recur engine out-count)))
 
             (= :eval (:op frame))
             (let [{:keys [engine out-count reply]} (eval-frame engine out-count frame)]

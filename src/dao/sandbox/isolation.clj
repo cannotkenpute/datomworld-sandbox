@@ -192,6 +192,7 @@
             id (inc (long (or (:seq st) 0)))
             _ (swap! (:state worker) assoc :seq id)
             frame {:op :eval
+                   :source-path (:source-path req)
                    :id id
                    :defs (vec (or (:defs req) []))
                    :expr (if (nil? (:expr req)) "None" (str (:expr req)))}

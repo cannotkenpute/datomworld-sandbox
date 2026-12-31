@@ -638,6 +638,9 @@
   function initModules(functions) {
     callInit('files');
     callInit('console');
+    // terminal.js wires the Terminal tab's ARIA/keyboard handling in init()
+    // (guarded by its own `wired` flag, so this is idempotent).
+    callInit('terminal');
 
     if (SBX.console && typeof SBX.console.bindRepl === 'function') {
       try {
@@ -826,6 +829,11 @@
     if (active) setEditorValue(files[active] || '');
     if (readOnly && SBX.editor && typeof SBX.editor.setReadOnly === 'function') {
       try { SBX.editor.setReadOnly(true); } catch (err) { /* ignore */ }
+    }
+    // Focus the editor on load so typing works immediately. Never on a
+    // read-only share: don't pull focus into a field the user cannot edit.
+    if (!readOnly && SBX.editor && typeof SBX.editor.focus === 'function') {
+      try { SBX.editor.focus(); } catch (err) { /* ignore */ }
     }
 
     // 5. Modules (each guarded) — runner.init first, then our editor listeners.

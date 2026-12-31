@@ -195,7 +195,7 @@
   }
 
   async function evalCode(code) {
-    return raw('POST', sessionUrl('/eval'), { code: (code === undefined || code === null) ? '' : String(code) });
+    return raw('POST', sessionUrl('/eval'), { path: (storeState() || {}).activeFile || 'main.py', code: (code === undefined || code === null) ? '' : String(code) });
   }
 
   async function runFile(path) {

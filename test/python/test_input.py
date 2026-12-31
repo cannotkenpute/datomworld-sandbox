@@ -37,6 +37,15 @@ class InputTest(unittest.TestCase):
         self.assertEqual(['h:'],last['output'])
         self.assertEqual(42,self.call('6*7')['value'])
 
+    def test_tk_sibling_does_not_break_console_input(self):
+        self.request['files'] = {'main.py': 'import tkinter as tk\nroot = tk.Tk()',
+                                 'blackjack.py': "bill = input('Bill? ')\nprint('got ' + bill)"}
+        first = self.call(self.request['files']['blackjack.py'], path='blackjack.py')
+        self.assertEqual('ok', first['status'], first)
+        self.assertEqual('Bill? ', first['value']['prompt'])
+        done = self.call('# dao:stdin ' + json.dumps(dict(id=first['value']['daoInput'], line='100')))
+        self.assertEqual(['got 100'], done['output'])
+
     def test_restart(self):
         self.assertIn('daoInput', self.call('input()')['value'])
         self.assertEqual(7,self.call('7')['value'])

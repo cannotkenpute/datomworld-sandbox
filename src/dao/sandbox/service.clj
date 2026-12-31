@@ -28,6 +28,7 @@
     (`:eval-output`), because in worker mode stdout lives in the child JVM."
   (:require [clojure.string :as str]
             [dao.sandbox.runtime :as rt]
+            [dao.sandbox.yinbox :as box]
             [dao.sandbox.python :as py]
             [dao.sandbox.shibi :as shibi]
             [dao.sandbox.facts :as facts]
@@ -225,7 +226,7 @@
      :status (or (:status session) "open")
      :files (vec (:sandbox/file-order sbx))
      :lease (lease-info sbx now)
-     :sandbox {:mode (if python? "cpython" mode)
+     :sandbox {:mode (cond python? "cpython" (= :yin (:runtime session)) (if (box/selected?) "python.box" "yin.vm") :else mode)
                :cpuCores (:cpuCores session 1) :storageMb (:storageMb session 64)
                :pythonActive (boolean (and (:python-active session) (= "open" (:status session))))
                :memoryMb (if python? 768 (long (or (:memory-mb opts) worker-memory-mb)))
@@ -318,7 +319,7 @@
                   (let [sbx (rt/create {:name sname :owner id :dir base-dir :now now
                                         :lease-duration-ms lease-dur
                                         :lease-max-tenure-ms lease-tenure})
-                        w (when-not (= :cpython (:runtime opts)) (iso-start worker-opts))
+                        w (when-not (#{:cpython :yin} (:runtime opts)) (iso-start worker-opts))
                         tok (shibi/mint {:issuer "dao-sandbox"
                                          :grantee id
                                          :caps (set caps)
@@ -678,6 +679,18 @@
       [state error]
       (let [s (update session :sandbox renew-quietly now)]
         (cond
+          (= :yin (:runtime s))
+          (let [worker (or (:worker s) (iso-start (:worker-opts s)))
+                isolated? (= :process (:mode worker))
+                result (if isolated?
+                         (iso-eval! worker {:source-path (or path "main.py") :expr (str code)})
+                         {:status :error :error "Yin.VM worker unavailable; refusing in-process execution"})
+                data (eval-data result)
+                updated (-> s (assoc :last-touch now :last-result data)
+                            (cond-> isolated? (assoc :worker worker))
+                            (update :eval-output #(vec (take-last 512 (concat % (:output data))))))]
+            [(assoc-in state [:sessions (:id s)] updated) (ok data)])
+
           (= path "requirements.txt") [state (err "Run a Python file instead of requirements.txt")]
           (py/needed? s (str code))
           (let [[s' res] (py/evaluate s (str code) path)
@@ -725,12 +738,13 @@
   isolation worker with the sandbox's defs. Cap: :sandbox/eval.
   Denies with \"sandbox reclaimed\" once the lease has lapsed.
   Data: {:status :value :valueText :output :error :ms}."
-  [state id code bearer]
+  ([state id code bearer] (op-eval state id code bearer nil))
+  ([state id code bearer path]
   (let [now (now-ms)
         [s error] (check state id bearer :sandbox/eval now)]
     (if error
       [state error]
-      (do-eval state s code nil now))))
+      (do-eval state s code (when (= :yin (:runtime s)) path) now)))))
 
 (defn op-run
   "Read file `path` and evaluate its source. Cap: :sandbox/eval."
@@ -910,7 +924,7 @@
       (let [nm (term-container s)
             cur-cwd (or (:term-cwd s) "/work")]
         (if-not nm
-          [state (err no-sandbox-msg)]
+          [state (err (if (= :yin (:runtime s)) "Shell and pip are unavailable on Yin.VM" no-sandbox-msg))]
           (let [cmd (some-> command str)
                 res (if (str/blank? cmd)
                       {:status :error :error "command is required" :exit-code 126
@@ -955,7 +969,7 @@
       (let [nm (term-container s)
             pkgs (vec (or packages []))]
         (if-not nm
-          [state (err no-sandbox-msg)]
+          [state (err (if (= :yin (:runtime s)) "Shell and pip are unavailable on Yin.VM" no-sandbox-msg))]
           (if (empty? pkgs)
             [state (err "packages is required")]
             (let [res (safe-term-call "install!" {:name nm :packages pkgs})

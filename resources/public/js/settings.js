@@ -21,6 +21,7 @@
   ];
 
   var modalEl = null;
+  var modalCard = null;
   var lastFocus = null;
 
   function getState() {
@@ -213,16 +214,43 @@
 
   // ---- Sandbox info ----------------------------------------------------------
 
+  // Matches lease.js fmtSeconds() so the sheet and the sidebar badge agree.
+  function fmtSeconds(ms) {
+    var s = ms / 1000;
+    if (Math.floor(s) === s) { return s + 's'; }
+    return (Math.round(s * 10) / 10) + 's';
+  }
+
   function sandboxInfo() {
+    // Store state is flat (see app.js boot()): sandbox and lease live at the
+    // top level. lease.js renderSandbox()/renderLeaseBadge() read them the
+    // same way — there is no st.session key.
     var st = getState();
-    var s = st.session || {};
-    var sbx = s.sandbox || {};
+    var sbx = (st.sandbox && typeof st.sandbox === 'object') ? st.sandbox : null;
+    var lease = (st.lease && typeof st.lease === 'object') ? st.lease : null;
+
+    var modeText = '—';
+    if (sbx) {
+      modeText = (sbx.mode !== undefined && sbx.mode !== null && String(sbx.mode) !== '')
+        ? String(sbx.mode).replace(/^:/, '')
+        : 'process';
+    }
+    var memText = (sbx && typeof sbx.memoryMb === 'number' && sbx.memoryMb > 0)
+      ? sbx.memoryMb + ' MB' : '—';
+    var timeoutText = (sbx && typeof sbx.timeoutMs === 'number' && sbx.timeoutMs > 0)
+      ? fmtSeconds(sbx.timeoutMs) : '—';
+    var leaseText = '—';
+    if (lease && lease.state) {
+      var secs = Math.max(0, Math.ceil((typeof lease.remainingMs === 'number' ? lease.remainingMs : 0) / 1000));
+      leaseText = String(lease.state) + ' · ' + secs + 's';
+    }
+
     var rows = [
-      ['Runtime', s.pythonActive ? 'CPython (Docker)' : (s.runtime || 'Yin VM')],
-      ['Mode', sbx.mode || '—'],
-      ['Memory', sbx.memoryMb ? sbx.memoryMb + ' MiB' : '—'],
-      ['Timeout', sbx.timeoutMs ? sbx.timeoutMs + ' ms' : '—'],
-      ['Lease', s.lease ? s.lease.state + ' · ' + Math.round((s.lease.remainingMs || 0) / 1000) + 's' : '—']
+      ['Runtime', modeText === 'yin.vm' ? 'Yin.VM' : modeText],
+      ['Mode', modeText],
+      ['Memory', memText],
+      ['Timeout', timeoutText],
+      ['Lease', leaseText]
     ];
     var box = el('div', { style: 'display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12px;' });
     rows.forEach(function (r) {
@@ -239,12 +267,69 @@
     document.removeEventListener('keydown', onKey);
     modalEl.remove();
     modalEl = null;
+    modalCard = null;
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
     lastFocus = null;
   }
 
+  // True when a node is actually rendered (not hidden by itself or an ancestor).
+  function isVisible(node) {
+    var cur = node;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) return false;
+      if (cur.style && cur.style.display === 'none') return false;
+      if (cur.style && cur.style.visibility === 'hidden') return false;
+      if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return false;
+      cur = cur.parentNode;
+    }
+    return true;
+  }
+
+  function focusables() {
+    if (!modalEl) return [];
+    var nodes = modalEl.querySelectorAll('a[href], button, input, select, textarea, [tabindex]');
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.disabled) continue;
+      if (n.type === 'hidden') continue;
+      var ti = n.getAttribute ? n.getAttribute('tabindex') : null;
+      if (ti !== null && ti !== undefined && ti !== '' && Number(ti) < 0) continue;
+      if (!isVisible(n)) continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function focusNode(node) {
+    if (!node || typeof node.focus !== 'function') return;
+    try { node.focus(); } catch (e) {}
+  }
+
   function onKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab' && e.keyCode !== 9) return;
+    // Focus trap: keep Tab/Shift+Tab cycling inside the dialog.
+    var items = focusables();
+    if (!items.length) {
+      e.preventDefault();
+      focusNode(modalCard);
+      return;
+    }
+    var first = items[0];
+    var last = items[items.length - 1];
+    var active = document.activeElement;
+    var idx = items.indexOf(active);
+    if (e.shiftKey) {
+      if (idx <= 0) { e.preventDefault(); focusNode(last); }
+    } else if (idx < 0 || idx === items.length - 1) {
+      e.preventDefault();
+      focusNode(first);
+    }
   }
 
   function open() {
@@ -255,15 +340,27 @@
     var modelHost = el('div', { id: 'settings-model' });
     var infoHost = el('div', { id: 'settings-info' });
 
-    var card = el('div', { class: 'modal-card', style: 'max-width:520px;max-height:88vh;overflow:auto;' }, [
-      el('h2', { text: 'Settings', style: 'margin:0 0 12px;font-size:16px;' }),
-      sectionTitle('Environment (.env)',
-        'Become os.environ in the CPython runtime. Add KEY = value pairs, or edit the .env file directly in Files.'),
-      envHost,
-      el('div', { style: 'display:flex;gap:8px;margin-top:8px;align-items:center;' }, [
-        el('button', { type: 'button', class: 'btn small', text: '+ Add variable' }),
-        el('button', { type: 'button', class: 'btn small primary', text: 'Save environment' })
+    var addBtn = el('button', { type: 'button', class: 'btn small', text: '+ Add variable' });
+    var saveBtn = el('button', { type: 'button', class: 'btn small primary', text: 'Save environment' });
+    var closeBtn = el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close settings', title: 'Close', text: '\u00d7' });
+    var doneBtn = el('button', { type: 'button', class: 'btn', text: 'Done' });
+
+    var card = el('div', {
+      class: 'modal-card',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-labelledby': 'settings-title',
+      tabindex: '-1',
+      style: 'max-width:520px;max-height:88vh;overflow:auto;'
+    }, [
+      el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;' }, [
+        el('h2', { id: 'settings-title', text: 'Settings', style: 'margin:0;font-size:16px;' }),
+        closeBtn
       ]),
+      sectionTitle('Environment (.env)',
+        'Edit KEY = value pairs in .env. Yin.VM does not expose host environment variables.'),
+      envHost,
+      el('div', { style: 'display:flex;gap:8px;margin-top:8px;align-items:center;' }, [addBtn, saveBtn]),
       el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:16px 0;' }),
       sectionTitle('Model (code completion)',
         'Choose where inline completions come from. Default is a local Ollama model; point at your own OpenAI or Anthropic endpoint.'),
@@ -271,22 +368,20 @@
       el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:16px 0;' }),
       sectionTitle('Sandbox'),
       infoHost,
-      el('div', { style: 'margin-top:16px;text-align:right;' }, [
-        el('button', { type: 'button', class: 'btn', text: 'Done' })
-      ])
+      el('div', { style: 'margin-top:16px;text-align:right;' }, [doneBtn])
     ]);
 
     modalEl = el('div', { class: 'modal-backdrop', style: 'display:flex;align-items:center;justify-content:center;' }, [card]);
+    modalCard = card;
     document.getElementById('modal-root').appendChild(modalEl);
     document.addEventListener('keydown', onKey);
 
     // bind buttons
-    var btns = card.querySelectorAll('button');
-    btns[0].addEventListener('click', function () { envHost.appendChild(envRow([], '', '')); }); // + Add variable
-    btns[1].addEventListener('click', function () { saveEnv(envHost); });                          // Save environment
-    var done = card.querySelector('.modal-actions button') || btns[btns.length - 1];
-    done.addEventListener('click', close);
-    card.querySelectorAll('h2')[0].parentNode && modalEl.addEventListener('click', function (e) {
+    addBtn.addEventListener('click', function () { envHost.appendChild(envRow([], '', '')); });
+    saveBtn.addEventListener('click', function () { saveEnv(envHost); });
+    closeBtn.addEventListener('click', close);
+    doneBtn.addEventListener('click', close);
+    modalEl.addEventListener('click', function (e) {
       if (e.target === modalEl) close();
     });
 
@@ -301,6 +396,10 @@
         .catch(function () { modelHost.appendChild(buildModelSection({})); });
     }
     infoHost.appendChild(sandboxInfo());
+
+    // move focus into the dialog
+    var initial = focusables();
+    focusNode(initial.length ? initial[0] : card);
   }
 
   function init() {

@@ -35,6 +35,12 @@
       <div class="side-section side-files">
         <div class="side-head">
           <span class="side-title">FILES</span>
+          <select id="yin-new" class="btn small" aria-label="New Yin.VM file" hidden>
+            <option value="">New…</option>
+            <option value="clj">Clojure</option>
+            <option value="php">PHP</option>
+            <option value="py">Python</option>
+          </select>
           <button id="btn-packages" class="btn small" type="button" title="Create or edit requirements.txt. Without it, Run installs packages for common imports automatically.">Packages</button>
           <button id="btn-new-file" class="icon-btn" type="button" title="New file" aria-label="New file">+</button>
         </div>
@@ -66,16 +72,15 @@
     <!-- ── console + REPL ─────────────────────────────────────── -->
     <section id="console-panel" aria-label="Console">
       <div class="console-tabs" role="tablist" aria-label="Console view">
-        <span class="console-tab active" role="tab">Output</span>
-        <span class="console-tab" role="tab">REPL</span>
-        <span class="console-tab" id="tab-terminal" role="tab" aria-controls="terminal-panel" aria-selected="false" title="Terminal — shell inside the sandbox (Ctrl+`)">Terminal</span>
+        <span class="console-tab active">Console</span>
+        <button class="console-tab" id="tab-terminal" type="button" role="tab" aria-controls="terminal-panel" aria-selected="false" title="Terminal — shell inside the sandbox (Ctrl+`)" style="border:0;background:none;padding:0;">Terminal</button>
         <span class="console-spacer"></span>
         <span class="console-hint">stdout · result · error</span>
       </div>
       <div id="console-output" class="console-output" role="log" aria-live="polite"></div>
       <div class="repl-row">
         <span class="repl-prompt" aria-hidden="true">&gt;&gt;&gt;</span>
-        <input id="repl-input" class="repl-input" type="text" placeholder="Python expression — Enter to run"
+        <input id="repl-input" class="repl-input" type="text" placeholder="Expression — Enter to run"
                autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         <button id="btn-repl" class="btn small primary" type="button" title="Evaluate expression">Run</button>
       </div>
@@ -95,7 +100,7 @@
     <!-- ── statusbar ──────────────────────────────────────────── -->
     <footer id="statusbar">
       <span id="status-text">Ready</span>
-      <button id="inline-ai" type="button" aria-pressed="true" title="Local Ollama · Tab accepts · Esc dismisses · Ctrl+Space suggests">Qwen 0.5B · On</button>
+      <button id="inline-ai" type="button" aria-pressed="true" title="Local Ollama · Tab accepts · Esc dismisses · Ctrl+Space suggests">AI complete · On</button>
       <span id="status-right"></span>
     </footer>
 
@@ -107,7 +112,7 @@
         <label class="field">Session name<input name="sessionName" type="text" placeholder="Untitled" autofocus /></label>
         <label class="field">CPU cores (1–4)<input name="cpuCores" type="number" required min="1" max="4" value="1" /></label>
         <label class="field">Storage (16–256 MiB)<input name="storageMb" type="number" required min="16" max="256" value="64" /></label>
-        <p>Temporary files in /work reset on session close, expiry or timeout. Packages have a separate 384 MiB limit.</p>
+        <p>Save your work before the session expires.</p>
         <p id="session-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn" id="session-cancel">Cancel</button>

@@ -510,7 +510,7 @@
   (let [{:keys [body error]} (json-body req)]
     (if error
       (err-response 400 "bad_request" error)
-      (ok-response (service-call state-atom 'op-create [(assoc (select-keys body [:name :cpuCores :storageMb]) :runtime :cpython)])))))
+      (ok-response (service-call state-atom 'op-create [(assoc (select-keys body [:name :cpuCores :storageMb]) :runtime :yin)])))))
 
 (defn- op-list [state-atom]
   (let [res (service-call state-atom 'op-list [])]
@@ -708,7 +708,9 @@
     (cond
       error (err-response 400 "bad_request" error)
       (not (string? (:code body))) (err-response 400 "bad_request" "missing code")
-      :else (eval-response (service-call state-atom 'op-eval [sid (:code body) token])))))
+      (and (contains? body :path) (not (string? (:path body))))
+      (err-response 400 "bad_request" "invalid path")
+      :else (eval-response (service-call state-atom 'op-eval [sid (:code body) token (:path body)])))))
 
 (defn- op-run [state-atom sid token req]
   (let [{:keys [body error]} (json-body req)]
