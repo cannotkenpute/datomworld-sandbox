@@ -78,6 +78,7 @@
     return {
       state: (st === undefined || st === null || st === '') ? null : String(st),
       remainingMs: (typeof remaining === 'number' && isFinite(remaining) && remaining > 0) ? remaining : 0,
+      windowMs: (typeof raw.windowMs === 'number' && isFinite(raw.windowMs) && raw.windowMs > 0) ? raw.windowMs : 0,
       unlimited: raw.unlimited === true
     };
   }
@@ -300,6 +301,14 @@
 
     return Promise.resolve(req).then(function (res) {
       applyLease(res);
+      // Auto-renew while connected: a granted lease that is past half its
+      // window is extended quietly. If the node is unreachable the renew
+      // fails silently and the lease lapses — silence = expiry.
+      var lease = normalizeLease(res);
+      if (lease && lease.state === 'granted' && lease.remainingMs > 0
+          && lease.remainingMs < (lease.windowMs ? lease.windowMs / 2 : 300000)) {
+        autoRenew();
+      }
       return res;
     }, function () {
       // Quiet failure: keep the last known badge and retry next tick.
@@ -427,9 +436,34 @@
     return poll();   // then fetch immediately
   }
 
+  // Silent renew: no button state, no toast. Used by the poll-driven
+  // auto-renew and by activity (save) hooks. A failure is ignored — the
+  // lease then lapses by silence as designed.
+  function autoRenew() {
+    if (renewBusy) { return Promise.resolve(null); }
+    var a = api();
+    if (!state().sessionId || !a || typeof a.renew !== 'function') { return Promise.resolve(null); }
+    renewBusy = true;
+    var req;
+    try { req = a.renew(); } catch (err) { renewBusy = false; return Promise.resolve(null); }
+    return Promise.resolve(req).then(function (res) {
+      var lease = normalizeLease(res);
+      if (lease && lease.state) {
+        renderLeaseBadge(lease);
+        applyLeaseEffects(lease.state);
+        pushLeaseToStore(lease);
+      }
+      return res;
+    }, function () { return null; }).then(function (out) {
+      renewBusy = false;
+      return out;
+    });
+  }
+
   SBX.lease = {
     init: init,
     poll: poll,
-    refresh: refresh
+    refresh: refresh,
+    autoRenew: autoRenew
   };
 })(window);

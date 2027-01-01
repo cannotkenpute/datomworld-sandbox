@@ -94,6 +94,112 @@
        (catch Throwable _ false)))
 
 ;; ---------------------------------------------------------------------------
+;; temporary escalation to a larger instance
+;;
+;; A run that exceeds the session's contract (turn timeout, 64 KiB output cap,
+;; or a memory failure) is retried once on the next-larger contract from the
+;; same provider. The larger worker is transient: it is started for that one
+;; evaluation, its result is returned, and it is stopped immediately. The
+;; session keeps its own contract, token and worker — the user never gets
+;; access to the bigger instance (no token, no session fields, nothing to
+;; reconnect to).
+
+(def ^:private limit-error-re
+  "Errors that mean the contract's resources were too small for this run."
+  #"(?i)timeout after|output exceeds|outofmemory|out of memory|heap space|worker process exited unexpectedly")
+
+(defn- limit-error?
+  "True when a run failed because the instance's limits were exceeded."
+  [msg]
+  (boolean (and (string? msg) (re-find limit-error-re msg))))
+
+(defn- contract-rank
+  "Coarse size order for contracts: total memory then turn timeout, so
+  nano < small < medium < large < max regardless of node prefix."
+  [c]
+  [(long (or (:memoryMb c) 0)) (long (or (:timeoutMs c) 0))])
+
+(defn- current-contract
+  "The catalogue entry for the session's contract id (nil when the provider
+  catalogue no longer has it)."
+  [s]
+  (when-let [id (or (:contract s) (:contract-id s))]
+    ((resolve-fn "contracts" "find-contract") id)))
+
+(defn- next-larger-contract
+  "The smallest catalogue contract strictly larger than `c` (by node, when a
+  node label is known), or nil when `c` is already the largest."
+  [s c]
+  (try
+    (let [cs (vec (:contracts ((resolve-fn "contracts" "catalogue"))))]
+      ;; same node when the id is qualified ("mercury/small")
+      (let [node (some-> (:contract s) str (str/split #"/") first)
+            same (if (and node (> (count (str/split (str (:contract s)) #"/")) 1))
+                   (filter #(str/starts-with? (str (:id %)) (str node "/")) cs)
+                   cs)
+            cur (contract-rank c)]
+        (->> same
+             (filter #(pos? (compare (contract-rank %) cur)))
+             (sort-by contract-rank)
+             first)))
+    (catch Throwable _ nil)))
+
+(defn- larger-contracts
+  "All catalogue contracts strictly larger than `c`, smallest first, on the
+  same node when the contract id is qualified (\"mercury/small\")."
+  [s c]
+  (try
+    (let [cs (vec (:contracts ((resolve-fn "contracts" "catalogue"))))
+          cid (str (:contract s))
+          parts (str/split cid #"/")
+          qualified? (> (count parts) 1)
+          node (first parts)
+          same (if qualified?
+                 (filter #(str/starts-with? (str (:id %)) (str node "/")) cs)
+                 cs)
+          cur (contract-rank c)]
+      (->> same
+           (filter #(pos? (compare (contract-rank %) cur)))
+           (sort-by contract-rank)
+           vec))
+    (catch Throwable _ [])))
+
+(defn- escalate-run!
+  "Run `code` on transient workers sized by the larger contracts, walking up
+  the ladder until a run succeeds or the contracts run out. Each worker is
+  started for one evaluation and stopped immediately; nothing persists on the
+  session. Returns {:result <isolation result> :contract <id>} for the last
+  attempt (best effort) or nil when no larger contract exists / no worker
+  could start."
+  [s code path]
+  (let [c (current-contract s)
+        ladder (when c (larger-contracts s c))]
+    (when (seq ladder)
+      (loop [cs ladder
+             last-attempt nil]
+        (if-let [bigger (first cs)]
+          (let [id (str (:id s) "-esc-" (UUID/randomUUID))
+                opts {:name id
+                      :dir (str (System/getProperty "java.io.tmpdir") "/" id)
+                      :memory-mb (long (or (:memoryMb bigger) (:memoryMb s) worker-memory-mb))
+                      :timeout-ms (long (or (:timeoutMs bigger) (:timeoutMs s) worker-timeout-ms))}
+                w (try (iso-start opts) (catch Throwable _ nil))
+                res (when w
+                      (try
+                        (try (iso-eval! w {:source-path (or path "main.py") :expr (str code)})
+                             (catch Throwable t
+                               {:status :error :error (or (ex-message t) "escalated eval failed") :output []}))
+                        (finally
+                          (try (iso-stop! w) (catch Throwable _ nil)))))
+                attempt {:result res :contract (:id bigger)}]
+            ;; success, or a non-resource error (user bug) ends the walk
+            (if (and res (or (= :ok (:status res))
+                             (not (limit-error? (:error res)))))
+              attempt
+              (recur (next cs) attempt)))
+          last-attempt)))))
+
+;; ---------------------------------------------------------------------------
 ;; small helpers
 
 (defn- now-ms [] (System/currentTimeMillis))
@@ -103,6 +209,21 @@
 (defn- err
   ([msg] {:status "error" :error msg})
   ([msg code] {:status "error" :error msg :code code}))
+
+(def ^:private yin-unsupported-re
+  "Yin.VM messages that mean the Python subset cannot compile/run the source
+  (rather than a user bug like a NameError or a timeout)."
+  ;; NB: only dao's own subset signal counts. "No Yin.VM module named 'os'"
+  ;; is the module allowlist (modules.clj) and "No Yin.VM frontend for x.xyz"
+  ;; is the extension check (languages.clj) — both are deliberate errors and
+  ;; must NOT fall back to CPython.
+  #"(?i)unsupported python feature")
+
+(defn- yin-unsupported?
+  "True when a Yin.VM evaluation error means the subset doesn't cover the
+  program — the signal to fall back to CPython."
+  [msg]
+  (boolean (and (string? msg) (re-find yin-unsupported-re msg))))
 
 (defn- norm-cap
   "Capability as a keyword; strings (\"sandbox/read\") are accepted too."
@@ -203,6 +324,7 @@
               0)]
     {:state (or st "unknown")
      :remainingMs (long rem)
+     :windowMs (long (or dur 0))
      :unlimited unlimited?}))
 
 (defn may-complete? [state sid bearer]
@@ -722,11 +844,59 @@
                 result (if isolated?
                          (iso-eval! worker {:source-path (or path "main.py") :expr (str code)})
                          {:status :error :error "Yin.VM worker unavailable; refusing in-process execution"})
-                data (eval-data result)
-                updated (-> s (assoc :last-touch now :last-result data)
-                            (cond-> isolated? (assoc :worker worker))
-                            (update :eval-output #(vec (take-last 512 (concat % (:output data))))))]
-            [(assoc-in state [:sessions (:id s)] updated) (ok data)])
+                ;; The Yin.VM Python subset is deliberately small (no loops,
+                ;; no list/tuple literals, only math/tkinter). Rather than
+                ;; failing the run, anything the subset cannot compile falls
+                ;; back to CPython; the session then stays on CPython.
+                fallback? (and (= :error (:status result))
+                               (yin-unsupported? (:error result)))
+                ;; Out of resources for this contract (turn timeout, 64 KiB
+                ;; output cap, dead worker): retry the same source once on the
+                ;; next-larger contract. That worker is transient —
+                ;; :escalated in the response says so, and nothing on the
+                ;; session points at it afterwards.
+                escalated? (and (= :error (:status result))
+                                (not fallback?)
+                                (limit-error? (:error result)))
+                [s' data]
+                (cond
+                  fallback?
+                  ;; On fallback this run is evaluated with CPython and the
+                  ;; session records :runtime :cpython so later runs skip Yin.
+                  (let [s0 (assoc s :python-name (or (:python-name s)
+                                                     (str "dao-py-" (UUID/randomUUID))))
+                        [s1 res] (py/evaluate s0 (str code) path)
+                        out (vec (or (:output res) []))]
+                    [(-> s1 (assoc :runtime :cpython
+                                   :last-touch now
+                                   :last-result (eval-data res)
+                                   :fallback-from (or (:fallback-from s1) :yin))
+                         (update :eval-output #(into (vec %) out)))
+                     (assoc (eval-data res) :runtime "cpython")])
+
+                  escalated?
+                  (if-let [{:keys [result contract]} (escalate-run! s (str code) path)]
+                    (let [d0 (eval-data result)
+                          d (assoc d0
+                                   :escalated {:temporary true
+                                               :from (or (:contract s) "default")
+                                               :to (or contract "larger")})]
+                      [(-> s (assoc :last-touch now :last-result d)
+                           (update :eval-output #(vec (take-last 512 (concat % (:output d))))))
+                       d])
+                    (let [d (eval-data result)]
+                      [(-> s (assoc :last-touch now :last-result d)
+                           (cond-> isolated? (assoc :worker worker))
+                           (update :eval-output #(vec (take-last 512 (concat % (:output d))))))
+                       d]))
+
+                  :else
+                  (let [d (eval-data result)]
+                    [(-> s (assoc :last-touch now :last-result d)
+                         (cond-> isolated? (assoc :worker worker))
+                         (update :eval-output #(vec (take-last 512 (concat % (:output d))))))
+                     d]))]
+            [(assoc-in state [:sessions (:id s)] (assoc s' :id (:id s))) (ok data)])
 
           (= path "requirements.txt") [state (err "Run a Python file instead of requirements.txt")]
           (py/needed? s (str code))

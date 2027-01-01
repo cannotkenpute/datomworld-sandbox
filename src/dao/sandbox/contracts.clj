@@ -38,12 +38,21 @@
    {:id "max" :name "Max" :description "Largest sandbox: 1 GiB disk, 2 GiB RAM, 30 s turn"
     :cpuCores 4 :storageMb 1024 :memoryMb 2048 :timeoutMs 30000 :expiresInMs 14400000}])
 
-(defn provider-url
-  "The provider base URL from DAO_SANDBOX_PROVIDER (trailing / dropped), or nil."
+(defn provider-urls
+  "The provider base URLs from DAO_SANDBOX_PROVIDER — one URL or a
+  comma/space-separated list (each trailing / dropped). Vector, possibly []."
   []
   (let [v (System/getenv "DAO_SANDBOX_PROVIDER")]
-    (when-not (str/blank? v)
-      (str/replace (str/trim v) #"/+$" ""))))
+    (if (str/blank? v)
+      []
+      (->> (str/split (str/trim v) #"[,\s]+")
+           (remove str/blank?)
+           (mapv #(str/replace % #"/+$" ""))))))
+
+(defn provider-url
+  "The first provider base URL, or nil (kept for the single-provider callers)."
+  []
+  (first (provider-urls)))
 
 (defn- http-url?
   "True for an absolute http(s) URL; the provider is not an arbitrary scheme."
@@ -94,34 +103,55 @@
      :timeoutMs (long (:timeoutMs c))}))
 
 (defn fetch-provider-contracts
-  "The provider's live catalogue: {:contracts [...] :address ...}, or nil when
-  there is no provider / it cannot be reached. Never throws."
+  "The providers' live catalogues, merged: {:contracts [...] :address ...} or
+  nil when no provider answers. When several providers are configured each
+  contract id is prefixed with the node label (\"mercury/medium\") so picks
+  stay unambiguous; a single provider keeps the bare ids. Never throws."
   []
-  (when-let [base (provider-url)]
-    (let [body (fetch-json (str base "/api/sandbox/contracts"))
-          cs (:contracts body)]
-      (when (sequential? cs)
-        (let [now (System/currentTimeMillis)]
-          {:contracts (vec (map #(normalise % now) (filter valid-contract? cs)))
-           :address (:address body)})))))
+  (let [urls (provider-urls)]
+    (when (seq urls)
+      (let [now (System/currentTimeMillis)
+            fetch (fn [base]
+                    (let [body (fetch-json (str base "/api/sandbox/contracts"))
+                          cs (:contracts body)
+                          info (when (sequential? cs) (fetch-json (str base "/api/sandbox/providers")))
+                          label (or (some-> info :providers first :label) nil)]
+                      (when (sequential? cs)
+                        {:base base :body body :cs cs :label label})))
+            all (vec (remove nil? (map fetch urls)))
+            multi? (> (count all) 1)
+            contracts (vec (mapcat (fn [{:keys [cs label]}]
+                                     (for [c (filter valid-contract? cs)]
+                                       (let [n (normalise c now)]
+                                         (if (and multi? label)
+                                           (assoc n :id (str label "/" (:id n))
+                                                    :name (str (:name n) " · " label))
+                                           n))))
+                                   all))]
+        (when (seq all)
+          {:contracts contracts
+           :address (some :address (map :body all))})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Provider nodes
 ;; ---------------------------------------------------------------------------
 
 (defn fetch-provider-info
-  "The provider's node report at GET <base>/api/sandbox/providers, as a vector
-  of provider maps (:node_id :label :version :host :capacity :contracts
-  :address). nil when there is no provider, it cannot be reached, or the body
-  carries no providers vector. Never throws (fetch-json folds every failure —
-  connect refused, timeout, non-200, bad JSON — into nil)."
+  "The provider nodes' reports at GET <base>/api/sandbox/providers, merged into
+  one vector of provider maps (:node_id :label :version :host :capacity
+  :contracts :address). nil when no provider answers. Never throws (fetch-json
+  folds every failure — connect refused, timeout, non-200, bad JSON — into nil)."
   []
-  (when-let [base (provider-url)]
-    (let [body (fetch-json (str base "/api/sandbox/providers"))
-          ps (or (:providers body)
-                 (when (sequential? body) body))]
-      (when (sequential? ps)
-        (vec (filter map? ps))))))
+  (let [urls (provider-urls)]
+    (when (seq urls)
+      (let [ps (mapcat (fn [base]
+                         (let [body (fetch-json (str base "/api/sandbox/providers"))
+                               v (or (:providers body)
+                                     (when (sequential? body) body))]
+                           (filter map? v)))
+                       urls)]
+        (when (seq ps)
+          (vec ps))))))
 
 (defn- provider-node
   "Keep one provider node as plain data. `p` came through `json/read-str` with

@@ -106,11 +106,30 @@
     }
   }
 
+  // When the IDE is served under a path prefix (e.g. behind the portfolio's
+  // /dao-sandbox-ide proxy) every absolute URL it builds must carry the
+  // prefix. The server injects <meta name="sbx-base" content="/...">; absent,
+  // this is '' and URLs stay root-relative.
+  function basePath() {
+    try {
+      var m = (global.document && global.document.querySelector)
+        ? global.document.querySelector('meta[name="sbx-base"]') : null;
+      var c = m && m.getAttribute ? (m.getAttribute('content') || '') : '';
+      c = String(c).replace(/\/+$/, '');
+      return (c.charAt(0) === '/') ? c : '';
+    } catch (err) { return ''; }
+  }
+
   async function raw(method, url, body, token, options) {
     var verb = String(method || 'GET').toUpperCase();
     var target = String(url || '');
     if (!/^https?:\/\//i.test(target) && target.charAt(0) !== '/') {
       target = '/api/' + target;
+    }
+    // Prefix root-absolute paths (never protocol-relative //host or full URLs).
+    if (target.charAt(0) === '/' && target.charAt(1) !== '/') {
+      var bp = basePath();
+      if (bp && target.indexOf(bp + '/') !== 0) target = bp + target;
     }
 
     var headers = { 'Accept': 'application/json' };
