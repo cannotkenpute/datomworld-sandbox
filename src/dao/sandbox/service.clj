@@ -213,7 +213,11 @@
 (def ^:private yin-unsupported-re
   "Yin.VM messages that mean the Python subset cannot compile/run the source
   (rather than a user bug like a NameError or a timeout)."
-  #"(?i)unsupported (python feature|language construct)|No Yin\.VM module named|no Yin\.VM frontend")
+  ;; NB: only dao's own subset signal counts. "No Yin.VM module named 'os'"
+  ;; is the module allowlist (modules.clj) and "No Yin.VM frontend for x.xyz"
+  ;; is the extension check (languages.clj) — both are deliberate errors and
+  ;; must NOT fall back to CPython.
+  #"(?i)unsupported python feature")
 
 (defn- yin-unsupported?
   "True when a Yin.VM evaluation error means the subset doesn't cover the
