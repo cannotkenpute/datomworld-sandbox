@@ -23,6 +23,8 @@ build or CDN is required.
 
 [Quick start](#quick-start) · [Using the IDE](#using-the-ide) · [Tkinter](#tkinter) · [Completions](#inline-completions) · [Limits](#runtime-and-storage) · [API](#rest-api) · [Tests](#tests)
 
+**Guide:** [Using the IDE](docs/guide/using-the-ide.md) · [Setting up a resource provider node](docs/guide/resource-provider-node.md) · [Contributing and pull requests](docs/guide/contributing-and-pull-requests.md) · [Guide index](docs/guide/README.md)
+
 ## Quick start
 
 The server needs Linux, a JDK (21 recommended) and the [Clojure CLI](https://clojure.org/guides/install_clojure). The yin.box runtime needs nothing else — execution is Yin.VM, no Docker. A Docker daemon and `/usr/bin/python3` (3.10+) are required **only** for the legacy CPython compatibility adapter (Tkinter, pygame, the Terminal tab). Browser clients need none of these.
